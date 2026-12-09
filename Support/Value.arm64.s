@@ -7,7 +7,7 @@
 // ============================================================================
 .include "ingot.inc"
 
-.equ ARRF_HASINT, 2     /* internal: an int key was inserted, ARR_NEXT is live */
+.equ ARRF_HASINT, 4     /* internal: an int key was inserted, ARR_NEXT is live (D6: was 2, now ARRF_COLL) */
 .equ TRASH_SIZE, 0x10000
 
 // JSON writer state (_val_jstate)
@@ -31,6 +31,7 @@ l_v_e_oom:   .asciz "Out of memory (request arena exhausted)"
 l_v_e_unsup: .asciz "Unsupported operand types"
 l_v_e_div0:  .asciz "Division by zero"
 l_v_e_mod0:  .asciz "Modulo by zero"
+l_v_exc_div0: .asciz "DivisionByZeroError"
 l_v_e_count: .asciz "count(): Argument #1 ($value) must be of type Countable|array"
 l_v_e_obj2s: .asciz "Object of class stdClass could not be converted to string"
 l_v_e_objarr:.asciz "Cannot use object of type stdClass as array"
@@ -41,12 +42,47 @@ l_v_e_key:   .asciz "Illegal offset type"
 //  Errors and memory
 // ============================================================================
 
-// void _val_set_error(msg_cstr) — first error wins
+// void _val_set_error(msg_cstr) — first error wins. D5: the errors PHP
+// throws as DivisionByZeroError ("Division by zero", "Modulo by zero") get
+// that class (T_val_exc); other engine errors have none.
 FN _val_set_error
     TLDG x9, T_val_error
     cbnz x9, 1f
     TSTG x0, T_val_error, x10
+    TSTG xzr, T_val_exc, x10
+    stp x29, x30, [sp, #-48]!       // (keeps x0..x3 for the callers)
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    stp x2, x3, [sp, #32]
+    LA x1, l_v_e_div0
+    bl _str_cmp_eq
+    cbnz x0, 2f
+    ldr x0, [sp, #16]
+    LA x1, l_v_e_mod0
+    bl _str_cmp_eq
+    cbz x0, 3f
+2:  LA x9, l_v_exc_div0
+    TSTG x9, T_val_exc, x10
+3:  ldp x0, x1, [sp, #16]
+    ldp x2, x3, [sp, #32]
+    ldp x29, x30, [sp], #48
 1:  ret
+
+// void _val_throw(class_cstr, msg_cstr) — an exception of a PHP class
+// (tinker prints "ERROR <class>: <msg>"); first error wins, as
+// _val_set_error. Both strings must live until the request ends.
+FN _val_throw
+    TLDG x9, T_val_error
+    cbnz x9, 1f
+    TSTG x1, T_val_error, x10
+    TSTG x0, T_val_exc, x10
+1:  ret
+
+// void _val_clear_error() — no error (T_val_error, T_val_exc)
+FN _val_clear_error
+    TSTG xzr, T_val_error, x10
+    TSTG xzr, T_val_exc, x10
+    ret
 
 // ptr val_alloc(size) — arena allocation; never 0 (sets the error instead)
 val_alloc:
@@ -244,7 +280,8 @@ FN _val_truthy
     cset x0, ne
     ret
 4:  ldr x9, [x1, #ARR_FLAGS]
-    tbnz x9, #0, 9b                 // stdClass
+    tst x9, #ARRF_OBJMASK           // stdClass, Collection: objects
+    b.ne 9b
     ldr x9, [x1, #ARR_COUNT]
     cmp x9, #0
     cset x0, ne
@@ -288,6 +325,7 @@ FN _val_to_str
     mov x1, #1
     ret
 4:  ldr x9, [x1, #ARR_FLAGS]
+    tbnz x9, #1, 7f                 // D6: a Collection's __toString
     tbnz x9, #0, 5f
     LA x0, l_v_array
     mov x1, #5
@@ -298,6 +336,7 @@ FN _val_to_str
     bl _val_set_error
     ldp x29, x30, [sp], #16
     b 9b
+7:  b _coll_to_str
 
 // bits _val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
 //   take their leading number (zend_strtod), 0 when there is none
@@ -811,7 +850,8 @@ FN _val_strict_eq
     ldr x9, [x20, #ARR_FLAGS]
     ldr x10, [x23, #ARR_FLAGS]
     orr x9, x9, x10
-    tbnz x9, #0, 8f                 // distinct stdClass instances
+    tst x9, #ARRF_OBJMASK           // distinct stdClass / Collection instances
+    b.ne 8f
     ldr x25, [x20, #ARR_COUNT]
     ldr x9, [x23, #ARR_COUNT]
     cmp x25, x9
@@ -1392,6 +1432,10 @@ FN _val_prop
     b val_row_col
 2:  cmp x0, #V_ARRAY
     b.ne 9f
+    ldr x9, [x1, #ARR_FLAGS]        // D6: Collection::__get
+    tbz x9, #1, 3f
+    b _coll_prop
+3:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x0, x1
@@ -1562,7 +1606,7 @@ val_arr_append:
     // PHP >= 8.3: the next key is (largest int key so far) + 1, even if negative
     ldr x10, [x19, #ARR_FLAGS]
     ldr x11, [x19, #ARR_NEXT]
-    tbz x10, #1, 2f
+    tbz x10, #2, 2f
     cmp x21, x11
     b.lt 3f
 2:  orr x10, x10, #ARRF_HASINT
@@ -1655,7 +1699,8 @@ FN _arr_clone
 FN _arr_cow
     ldr x1, [x0, #SLOT_A]
     ldr x9, [x1, #ARR_FLAGS]
-    tbnz x9, #0, 1f
+    tst x9, #ARRF_OBJMASK           // objects are shared, never copied
+    b.ne 1f
     ldr x9, [x1, #ARR_OWNER]
     cmp x9, x0
     b.ne 2f

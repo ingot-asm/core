@@ -12,7 +12,7 @@
 # ============================================================================
 .include "ingot.inc"
 
-.equ ARRF_HASINT, 2     /* internal: an int key was inserted, ARR_NEXT is live */
+.equ ARRF_HASINT, 4     /* internal: an int key was inserted, ARR_NEXT is live (D6: was 2, now ARRF_COLL) */
 .equ TRASH_SIZE, 0x10000
 
 # JSON writer state (_val_jstate)
@@ -36,6 +36,7 @@ l_v_e_oom:   .asciz "Out of memory (request arena exhausted)"
 l_v_e_unsup: .asciz "Unsupported operand types"
 l_v_e_div0:  .asciz "Division by zero"
 l_v_e_mod0:  .asciz "Modulo by zero"
+l_v_exc_div0: .asciz "DivisionByZeroError"
 l_v_e_count: .asciz "count(): Argument #1 ($value) must be of type Countable|array"
 l_v_e_obj2s: .asciz "Object of class stdClass could not be converted to string"
 l_v_e_objarr:.asciz "Cannot use object of type stdClass as array"
@@ -46,12 +47,65 @@ l_v_e_key:   .asciz "Illegal offset type"
 #  Errors and memory
 # ============================================================================
 
-# void _val_set_error(msg_cstr) — first error wins (leaf)
+# void _val_set_error(msg_cstr) — first error wins. D5: "Division by zero" /
+# "Modulo by zero" get the class DivisionByZeroError (T_val_exc); other
+# engine errors have none. Preserves every register but the flags.
 FN _val_set_error
     cmp qword ptr fs:[T_val_error], 0
-    jne 1f
+    jne 9f
     mov qword ptr fs:[T_val_error], rdi
+    mov qword ptr fs:[T_val_exc], 0
+    # D5: the errors PHP throws as DivisionByZeroError get that class.
+    # Every register is preserved (callers keep values across this call).
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    lea rsi, [rip + l_v_e_div0]
+    call vse_same
+    jz 2f
+    mov rdi, qword ptr [rsp]
+    lea rsi, [rip + l_v_e_mod0]
+    call vse_same
+    jnz 3f
+2:  lea rax, [rip + l_v_exc_div0]
+    mov qword ptr fs:[T_val_exc], rax
+3:  pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+9:  ret
+
+# ZF vse_same(a_cstr, b_cstr) — ZF set when the C strings are equal;
+# clobbers only rdi, rsi, rax, rcx (flags are the result)
+vse_same:
+1:  movzx eax, byte ptr [rdi]
+    movzx ecx, byte ptr [rsi]
+    cmp eax, ecx
+    jne 9f
+    inc rdi
+    inc rsi
+    test eax, eax
+    jnz 1b
+9:  ret
+
+# void _val_throw(class_cstr, msg_cstr) — an exception of a PHP class
+# (tinker prints "ERROR <class>: <msg>"); first error wins, as
+# _val_set_error. Both strings must live until the request ends.
+FN _val_throw
+    cmp qword ptr fs:[T_val_error], 0
+    jne 1f
+    mov qword ptr fs:[T_val_error], rsi
+    mov qword ptr fs:[T_val_exc], rdi
 1:  ret
+
+# void _val_clear_error() — no error (T_val_error, T_val_exc)
+FN _val_clear_error
+    mov qword ptr fs:[T_val_error], 0
+    mov qword ptr fs:[T_val_exc], 0
+    ret
 
 # ptr val_alloc(size) — arena allocation; never 0 (sets the error instead)
 val_alloc:
@@ -256,8 +310,8 @@ FN _val_truthy
     cmp byte ptr [rsi], 48
     setne al
     ret
-4:  test byte ptr [rsi + ARR_FLAGS], ARRF_OBJECT
-    jnz 9b                              # stdClass
+4:  test byte ptr [rsi + ARR_FLAGS], ARRF_OBJMASK
+    jnz 9b                              # stdClass, Collection: objects
     xor eax, eax
     cmp qword ptr [rsi + ARR_COUNT], 0
     setne al
@@ -300,7 +354,9 @@ FN _val_to_str
     lea rax, [rip + l_v_one]
     mov edx, 1
     ret
-4:  test byte ptr [rsi + ARR_FLAGS], ARRF_OBJECT
+4:  test byte ptr [rsi + ARR_FLAGS], ARRF_COLL
+    jnz 7f                              # D6: a Collection's __toString
+    test byte ptr [rsi + ARR_FLAGS], ARRF_OBJECT
     jnz 5f
     lea rax, [rip + l_v_array]
     mov edx, 5
@@ -308,6 +364,7 @@ FN _val_to_str
 5:  lea rdi, [rip + l_v_e_obj2s]
     call _val_set_error
     jmp 9b
+7:  jmp _coll_to_str
 
 # bits _val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
 #   take their leading number (zend_strtod), 0 when there is none
@@ -885,8 +942,8 @@ FN _val_strict_eq
     je 9f
     mov rax, qword ptr [r12 + ARR_FLAGS]
     or rax, qword ptr [r15 + ARR_FLAGS]
-    test eax, ARRF_OBJECT
-    jnz 8f                              # distinct stdClass instances
+    test eax, ARRF_OBJMASK
+    jnz 8f                              # distinct stdClass / Collection instances
     mov rax, qword ptr [r12 + ARR_COUNT]
     cmp rax, qword ptr [r15 + ARR_COUNT]
     jne 8f
@@ -1511,7 +1568,10 @@ FN _val_prop
     jmp val_row_col
 2:  cmp rdi, V_ARRAY
     jne 9f
-    sub rsp, 8
+    test byte ptr [rsi + ARR_FLAGS], ARRF_COLL
+    jz 3f
+    jmp _coll_prop                      # D6: Collection::__get
+3:  sub rsp, 8
     mov rdi, rsi
     mov esi, V_STR
     mov rdx, rcx
@@ -1774,8 +1834,8 @@ FN _arr_clone
 #   stdClass arrays (ARRF_OBJECT) are handles, like PHP objects: never cloned.
 FN _arr_cow
     mov rax, qword ptr [rdi + SLOT_A]
-    test byte ptr [rax + ARR_FLAGS], ARRF_OBJECT
-    jnz 1f
+    test byte ptr [rax + ARR_FLAGS], ARRF_OBJMASK
+    jnz 1f                              # objects are shared, never copied
     cmp qword ptr [rax + ARR_OWNER], rdi
     jne 2f
 1:  ret
