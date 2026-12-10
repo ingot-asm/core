@@ -50,10 +50,10 @@ l_v_e_key:   .asciz "Illegal offset type"
 //  Errors and memory
 // ============================================================================
 
-// void _val_set_error(msg_cstr) — first error wins. D5: the errors PHP
+// void _core_val_set_error(msg_cstr) — first error wins. D5: the errors PHP
 // throws as DivisionByZeroError ("Division by zero", "Modulo by zero") get
 // that class (T_val_exc); other engine errors have none.
-FN _val_set_error
+FN _core_val_set_error
     TLDG x9, T_val_error
     cbnz x9, 1f
     TSTG x0, T_val_error, x10
@@ -63,11 +63,11 @@ FN _val_set_error
     stp x0, x1, [sp, #16]
     stp x2, x3, [sp, #32]
     LA x1, l_v_e_div0
-    bl _str_cmp_eq
+    bl _core_str_cmp_eq
     cbnz x0, 2f
     ldr x0, [sp, #16]
     LA x1, l_v_e_mod0
-    bl _str_cmp_eq
+    bl _core_str_cmp_eq
     cbz x0, 3f
 2:  LA x9, l_v_exc_div0
     TSTG x9, T_val_exc, x10
@@ -76,18 +76,18 @@ FN _val_set_error
     ldp x29, x30, [sp], #48
 1:  ret
 
-// void _val_throw(class_cstr, msg_cstr) — an exception of a PHP class
+// void _core_val_throw(class_cstr, msg_cstr) — an exception of a PHP class
 // (tinker prints "ERROR <class>: <msg>"); first error wins, as
-// _val_set_error. Both strings must live until the request ends.
-FN _val_throw
+// _core_val_set_error. Both strings must live until the request ends.
+FN _core_val_throw
     TLDG x9, T_val_error
     cbnz x9, 1f
     TSTG x1, T_val_error, x10
     TSTG x0, T_val_exc, x10
 1:  ret
 
-// void _val_clear_error() — no error (T_val_error, T_val_exc)
-FN _val_clear_error
+// void _core_val_clear_error() — no error (T_val_error, T_val_exc)
+FN _core_val_clear_error
     TSTG xzr, T_val_error, x10
     TSTG xzr, T_val_exc, x10
     ret
@@ -96,10 +96,10 @@ FN _val_clear_error
 val_alloc:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbnz x0, 1f
     LA x0, l_v_e_oom
-    bl _val_set_error
+    bl _core_val_set_error
     TLA x0, T_val_trash
 1:  ldp x29, x30, [sp], #16
     ret
@@ -178,7 +178,7 @@ val_int_str:
     mov w9, #45
     strb w9, [x1], #1
     neg x0, x19                     // INT64_MIN stays 2^63 as unsigned
-1:  bl _uint_to_str
+1:  bl _core_uint_to_str
     lsr x9, x19, #63
     add x1, x0, x9
     strb wzr, [x20, x1]
@@ -187,19 +187,19 @@ val_int_str:
     ldp x29, x30, [sp], #32
     ret
 
-// (type, value, info) _val_is_numeric(ptr, len) — a PHP 8 numeric string:
+// (type, value, info) _core_val_is_numeric(ptr, len) — a PHP 8 numeric string:
 //   type 0 (not numeric), V_INT (value = int) or V_FLOAT (value = bits);
-//   info as _num_scan (Float.<arch>.s), trailing data never allowed
-FN _val_is_numeric
+//   info as _math_num_scan (Float.<arch>.s), trailing data never allowed
+FN _core_val_is_numeric
     mov x2, #0
-    b _num_scan
+    b _math_num_scan
 
 // ============================================================================
 //  Conversions
 // ============================================================================
 
-// int _val_to_int(t, a, b) — the (int) cast
-FN _val_to_int
+// int _core_val_to_int(t, a, b) — the (int) cast
+FN _core_val_to_int
     cmp x0, #V_INT
     b.eq 1f
     cmp x0, #V_FLOAT
@@ -225,11 +225,11 @@ FN _val_to_int
     mov x0, x1
     mov x1, x2
     mov x2, #1
-    bl _num_scan
+    bl _math_num_scan
     cmp x0, #V_FLOAT
     b.ne 7f
     mov x0, x1
-    bl _flt_to_int_cap              // saturating, like strtol
+    bl _math_flt_to_int_cap              // saturating, like strtol
     ldp x29, x30, [sp], #16
     ret
 7:  cmp x0, #0
@@ -237,7 +237,7 @@ FN _val_to_int
     ldp x29, x30, [sp], #16
     ret
 6:  mov x0, x1
-    b _flt_to_int
+    b _math_flt_to_int
 3:  ldr x9, [x1, #ARR_FLAGS]
     tbnz x9, #0, 5f
     ldr x9, [x1, #ARR_COUNT]
@@ -249,8 +249,8 @@ FN _val_to_int
 5:  mov x0, #1
     ret
 
-// bool _val_truthy(t, a, b)
-FN _val_truthy
+// bool _core_val_truthy(t, a, b)
+FN _core_val_truthy
     cmp x0, #V_BOOL
     b.eq 1f
     cmp x0, #V_FLOAT                // 0.0 and -0.0 are false, NAN is true
@@ -301,8 +301,8 @@ FN _val_truthy
 8:  mov x0, #0
     ret
 
-// (ptr, len) _val_to_str(t, a, b)
-FN _val_to_str
+// (ptr, len) _core_val_to_str(t, a, b)
+FN _core_val_to_str
     cmp x0, #V_STR
     b.eq 1f
     cmp x0, #V_HTML
@@ -317,9 +317,9 @@ FN _val_to_str
     b.eq 6f
     cmp x0, #V_OBJECT
     b.ne 9f
-    b _obj_to_str
+    b _core_obj_to_str
 6:  mov x0, x1                      // precision 14
-    b _flt_to_str
+    b _math_flt_to_str
 9:  LA x0, l_v_empty                // null, false, tables, rows
     mov x1, #0
     ret
@@ -341,14 +341,20 @@ FN _val_to_str
 5:  stp x29, x30, [sp, #-16]!
     mov x29, sp
     LA x0, l_v_e_obj2s
-    bl _val_set_error
+    bl _core_val_set_error
     ldp x29, x30, [sp], #16
     b 9b
-7:  b _coll_to_str
+7:  mov x9, x1                      // an array class's __toString (ARRAY_CLASS)
+    mov x13, x30
+    bl _core_arr_class
+    mov x30, x13
+    cbz x9, 9b
+    ldr x9, [x9, #AC_TOSTR]
+    br x9
 
-// bits _val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
+// bits _core_val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
 //   take their leading number (zend_strtod), 0 when there is none
-FN _val_to_float
+FN _core_val_to_float
     cmp x0, #V_FLOAT
     b.eq 1f
     cmp x0, #V_STR
@@ -382,12 +388,12 @@ FN _val_to_float
     mov x29, sp
     mov x0, x1
     mov x1, x2
-    bl _flt_strtod
+    bl _math_flt_strtod
     ldp x29, x30, [sp], #16
     ret
 
-// int _val_count(t, a, b)
-FN _val_count
+// int _core_val_count(t, a, b)
+FN _core_val_count
     cmp x0, #V_ARRAY
     b.ne 1f
     ldr x9, [x1, #ARR_FLAGS]
@@ -407,7 +413,7 @@ FN _val_count
 4:  stp x29, x30, [sp, #-16]!
     mov x29, sp
     LA x0, l_v_e_count
-    bl _val_set_error
+    bl _core_val_set_error
     mov x0, #0
     ldp x29, x30, [sp], #16
     ret
@@ -434,9 +440,9 @@ val_strcmp:
     cneg x0, x0, lo
     ret
 
-// -1/0/1 _val_compare(t1,a1,b1, t2,a2,b2) — PHP 8 <=>
+// -1/0/1 _core_val_compare(t1,a1,b1, t2,a2,b2) — PHP 8 <=>
 //   Uncomparable pairs (different array keys, distinct objects) give 1.
-FN _val_compare
+FN _core_val_compare
     ENTER
     mov x19, x0
     mov x20, x1
@@ -492,7 +498,7 @@ FN _val_compare
 11: mov x0, x22
     mov x1, x23
     mov x2, x24
-    bl _val_truthy
+    bl _core_val_truthy
     neg x0, x0
     b 99f
 // x <=> null
@@ -504,18 +510,18 @@ FN _val_compare
 21: mov x0, x19
     mov x1, x20
     mov x2, x21
-    bl _val_truthy
+    bl _core_val_truthy
     b 99f
 // bool <=> x
 30: mov x0, x19
     mov x1, x20
     mov x2, x21
-    bl _val_truthy
+    bl _core_val_truthy
     mov x25, x0
     mov x0, x22
     mov x1, x23
     mov x2, x24
-    bl _val_truthy
+    bl _core_val_truthy
     sub x0, x25, x0
     b 99f
 // int <=> int
@@ -526,7 +532,7 @@ FN _val_compare
 // int <=> string: numeric strings compare as numbers, else as strings
 50: mov x0, x23
     mov x1, x24
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 51f
     cmp x0, #V_FLOAT
     b.eq 52f
@@ -544,7 +550,7 @@ FN _val_compare
 // string <=> int
 60: mov x0, x20
     mov x1, x21
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 61f
     cmp x0, #V_FLOAT
     b.eq 62f
@@ -564,7 +570,7 @@ FN _val_compare
 // string <=> string
 70: mov x0, x20
     mov x1, x21
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 71f
     mov x25, x0                     // type, value, overflow (-1/0/1)
     mov x26, x1
@@ -573,7 +579,7 @@ FN _val_compare
     sub x27, x9, x10
     mov x0, x23
     mov x1, x24
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 71f
     mov x28, x0
     ubfx x9, x2, #1, #1
@@ -646,7 +652,7 @@ FN _val_compare
     b.vs 111f
     mov x0, x23
     mov x1, x24
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 104f
     fmov d1, x1
     cmp x0, #V_FLOAT
@@ -655,7 +661,7 @@ FN _val_compare
 103: fmov d0, x20
     b 110f
 104: mov x0, x20                    // non-numeric: as strings
-    bl _flt_to_str
+    bl _math_flt_to_str
     mov x2, x23
     mov x3, x24
     bl val_strcmp
@@ -671,7 +677,7 @@ FN _val_compare
     b.vs 111f
     mov x0, x20
     mov x1, x21
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 108f
     fmov d0, x1
     cmp x0, #V_FLOAT
@@ -680,7 +686,7 @@ FN _val_compare
 107: fmov d1, x23
     b 110f
 108: mov x0, x23
-    bl _flt_to_str
+    bl _math_flt_to_str
     mov x2, x0
     mov x3, x1
     mov x0, x20
@@ -726,7 +732,7 @@ FN _val_compare
     ldr x5, [x0, #16]
     ldp x0, x1, [x25, #ENT_VAL]
     ldr x2, [x25, #ENT_VAL+16]
-    bl _val_compare
+    bl _core_val_compare
     cbnz x0, 99f
     add x25, x25, #ENT_SIZE
     sub x26, x26, #1
@@ -798,18 +804,18 @@ val_is_obj:
 2:  mov x0, #0
     ret
 
-// bool _val_loose_eq(t1,a1,b1, t2,a2,b2) — PHP 8 ==
-FN _val_loose_eq
+// bool _core_val_loose_eq(t1,a1,b1, t2,a2,b2) — PHP 8 ==
+FN _core_val_loose_eq
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_compare
+    bl _core_val_compare
     cmp x0, #0
     cset x0, eq
     ldp x29, x30, [sp], #16
     ret
 
-// bool _val_strict_eq(t1,a1,b1, t2,a2,b2) — ===
-FN _val_strict_eq
+// bool _core_val_strict_eq(t1,a1,b1, t2,a2,b2) — ===
+FN _core_val_strict_eq
     ENTER
     mov x19, x0
     mov x20, x1
@@ -851,7 +857,7 @@ FN _val_strict_eq
     mov x0, x20
     mov x1, x23
     mov x2, x21
-    bl _mem_eq
+    bl _core_mem_eq
     b 99f
 4:  cmp x20, x23
     b.eq 9f
@@ -871,13 +877,13 @@ FN _val_strict_eq
     ldr x2, [x26, #16]
     ldp x3, x4, [x27]
     ldr x5, [x27, #16]
-    bl _val_strict_eq
+    bl _core_val_strict_eq
     cbz x0, 8f
     ldp x0, x1, [x26, #ENT_VAL]
     ldr x2, [x26, #ENT_VAL+16]
     ldp x3, x4, [x27, #ENT_VAL]
     ldr x5, [x27, #ENT_VAL+16]
-    bl _val_strict_eq
+    bl _core_val_strict_eq
     cbz x0, 8f
     add x26, x26, #ENT_SIZE
     add x27, x27, #ENT_SIZE
@@ -926,7 +932,7 @@ val_num:
     mov x0, x1
     mov x1, x2
     mov x2, #1
-    bl _num_scan
+    bl _math_num_scan
     cmp x0, #0
     cset x2, ne
     ldp x29, x30, [sp], #16
@@ -951,7 +957,7 @@ val_mod_int:
 1:  stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x0, x1
-    bl _flt_to_int
+    bl _math_flt_to_int
     mov x1, #1
     ldp x29, x30, [sp], #16
     ret
@@ -960,12 +966,12 @@ val_mod_int:
     mov x0, x1
     mov x1, x2
     mov x2, #1
-    bl _num_scan
+    bl _math_num_scan
     cbz x0, 3f
     cmp x0, #V_FLOAT
     b.ne 4f
     mov x0, x1
-    bl _flt_to_int_cap
+    bl _math_flt_to_int_cap
     mov x1, x0
 4:  mov x0, x1
     mov x1, #1
@@ -975,22 +981,22 @@ val_mod_int:
     ldp x29, x30, [sp], #16
     ret
 
-FN _val_add
+FN _core_val_add
     mov x6, #0
     b val_arith
-FN _val_sub
+FN _core_val_sub
     mov x6, #1
     b val_arith
-FN _val_mul
+FN _core_val_mul
     mov x6, #2
     b val_arith
-FN _val_div
+FN _core_val_div
     mov x6, #3
     b val_arith
-FN _val_mod
+FN _core_val_mod
     mov x6, #4
     b val_arith
-FN _val_pow
+FN _core_val_pow
     mov x6, #5
     b val_arith
 
@@ -1122,7 +1128,7 @@ val_arith:
     fmov x0, d1
     scvtf d1, x27
     fmov x1, d1
-    bl _flt_pow
+    bl _math_flt_pow
     fmov d0, x28
     fmov d1, x0
     fmul d0, d0, d1
@@ -1132,7 +1138,7 @@ val_arith:
     fmov x0, d0
     scvtf d1, x27
     fmov x1, d1
-    bl _flt_pow
+    bl _math_flt_pow
     scvtf d0, x28
     fmov d1, x0
     fmul d0, d0, d1
@@ -1147,7 +1153,7 @@ val_arith:
     fmov x27, d0
 52: mov x0, x26
     mov x1, x27
-    bl _flt_pow
+    bl _math_flt_pow
     fmov d0, x0
     b 69f
 // + - * / on doubles
@@ -1186,7 +1192,7 @@ val_arith:
     b 99f
 // array + array: union, the left operand's keys win
 70: mov x0, x20
-    bl _arr_clone
+    bl _core_arr_clone
     mov x26, x0
     ldr x27, [x23, #ARR_ENTRIES]
     ldr x28, [x23, #ARR_COUNT]
@@ -1219,26 +1225,26 @@ val_arith:
 83: LA x0, l_v_e_div0
     b 89f
 84: LA x0, l_v_e_mod0
-89: bl _val_set_error
+89: bl _core_val_set_error
     mov x0, #0
 90: mov x1, x0
     mov x0, #V_INT
     mov x2, #0
 99: LEAVE
 
-// (V_STR, ptr, len) _val_concat(t1,a1,b1, t2,a2,b2)
-FN _val_concat
+// (V_STR, ptr, len) _core_val_concat(t1,a1,b1, t2,a2,b2)
+FN _core_val_concat
     ENTER
     mov x22, x3
     mov x23, x4
     mov x24, x5
-    bl _val_to_str
+    bl _core_val_to_str
     mov x19, x0
     mov x20, x1
     mov x0, x22
     mov x1, x23
     mov x2, x24
-    bl _val_to_str
+    bl _core_val_to_str
     mov x21, x0
     mov x22, x1
     cbnz x22, 1f
@@ -1255,10 +1261,10 @@ FN _val_concat
     mov x23, x0
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     mov x1, x21
     mov x2, x22
-    bl _mem_copy
+    bl _core_mem_copy
     strb wzr, [x0]
     mov x1, x23
     add x2, x20, x22
@@ -1291,7 +1297,7 @@ val_key_int:
     mov x29, sp
     mov x0, x1
     mov x1, x2
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cmp x0, #V_INT                  // integer strings only
     cset x9, eq
     mov x0, x1
@@ -1301,7 +1307,7 @@ val_key_int:
 3:  stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x0, x1
-    bl _flt_to_int
+    bl _math_flt_to_int
     mov x1, #1
     ldp x29, x30, [sp], #16
     ret
@@ -1321,13 +1327,13 @@ val_row_col:
     mov x0, x21
     mov x1, x22
     ldr x2, [x24, x25, lsl #3]
-    bl _slice_eq_cstr
+    bl _core_slice_eq_cstr
     cbnz x0, 2f
     add x25, x25, #1
     b 1b
 2:  ldr x19, [x20, x25, lsl #3]
     mov x0, x19
-    bl _str_len
+    bl _core_str_len
     mov x2, x0
     mov x1, x19
     mov x0, #V_STR
@@ -1337,8 +1343,8 @@ val_row_col:
     mov x2, #0
 99: LEAVE
 
-// (t,a,b) _val_index(t,a,b, kt,ka,kb) — $x[k]
-FN _val_index
+// (t,a,b) _core_val_index(t,a,b, kt,ka,kb) — $x[k]
+FN _core_val_index
     ENTER
     mov x19, x0
     mov x20, x1
@@ -1365,13 +1371,13 @@ FN _val_index
 10: ldr x9, [x20, #ARR_FLAGS]
     tbz x9, #0, 11f
     LA x0, l_v_e_objarr
-    bl _val_set_error
+    bl _core_val_set_error
     b 98f
 11: mov x0, x20
     mov x1, x22
     mov x2, x23
     mov x3, x24
-    bl _arr_find
+    bl _core_arr_find
     cbz x0, 98f
     ldp x1, x2, [x0, #SLOT_A]
     ldr x0, [x0, #SLOT_T]
@@ -1383,7 +1389,7 @@ FN _val_index
     bl val_key_int
     cbnz x1, 21f
     LA x0, l_v_e_stroff
-    bl _val_set_error
+    bl _core_val_set_error
     b 98f
 21: tbz x0, #63, 22f
     add x0, x0, x21
@@ -1426,11 +1432,11 @@ FN _val_index
     mov x2, #0
 99: LEAVE
 
-// (t,a,b) _val_prop(t,a,b, name_ptr, name_len) — $x->name
-FN _val_prop
+// (t,a,b) _core_val_prop(t,a,b, name_ptr, name_len) — $x->name
+FN _core_val_prop
     cmp x0, #V_OBJECT
     b.ne 1f
-    b _obj_prop
+    b _core_obj_prop
 1:  cmp x0, #V_ROW
     b.ne 2f
     mov x0, x1
@@ -1440,9 +1446,15 @@ FN _val_prop
     b val_row_col
 2:  cmp x0, #V_ARRAY
     b.ne 9f
-    ldr x9, [x1, #ARR_FLAGS]        // D6: Collection::__get
+    ldr x9, [x1, #ARR_FLAGS]        // an array class's __get (ARRAY_CLASS)
     tbz x9, #1, 3f
-    b _coll_prop
+    mov x9, x1
+    mov x13, x30
+    bl _core_arr_class
+    mov x30, x13
+    cbz x9, 3f
+    ldr x9, [x9, #AC_PROP]
+    br x9
 3:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -1450,7 +1462,7 @@ FN _val_prop
     mov x1, #V_STR
     mov x2, x3
     mov x3, x4
-    bl _arr_find
+    bl _core_arr_find
     ldp x29, x30, [sp], #16
     cbz x0, 9f
     ldp x1, x2, [x0, #SLOT_A]
@@ -1465,8 +1477,8 @@ FN _val_prop
 //  Arrays
 // ============================================================================
 
-// ARR* _arr_new(cap)
-FN _arr_new
+// ARR* _core_arr_new(cap)
+FN _core_arr_new
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
@@ -1486,8 +1498,8 @@ FN _arr_new
     ldp x29, x30, [sp], #32
     ret
 
-// (t,a,b) _arr_norm_key(t,a,b) — PHP array-key normalisation
-FN _arr_norm_key
+// (t,a,b) _core_arr_norm_key(t,a,b) — PHP array-key normalisation
+FN _core_arr_norm_key
     cmp x0, #V_INT
     b.ne 1f
     ret
@@ -1501,7 +1513,7 @@ FN _arr_norm_key
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x0, x1
-    bl _flt_to_int
+    bl _math_flt_to_int
     mov x1, x0
     mov x0, #V_INT
     mov x2, #0
@@ -1518,7 +1530,7 @@ FN _arr_norm_key
     stp x29, x30, [sp, #-16]!       // arrays/objects as keys
     mov x29, sp
     LA x0, l_v_e_key
-    bl _val_set_error
+    bl _core_val_set_error
     ldp x29, x30, [sp], #16
 8:  mov x0, #V_STR
     LA x1, l_v_empty
@@ -1572,7 +1584,7 @@ val_arr_lookup:
     mov x0, x10
     mov x1, x20
     mov x2, x21
-    bl _mem_eq
+    bl _core_mem_eq
     cbnz x0, 9f
 3:  add x22, x22, #ENT_SIZE
     sub x23, x23, #1
@@ -1613,7 +1625,7 @@ val_arr_lookup:
     b.ne 63f
     mov x1, x20
     mov x2, x21
-    bl _mem_eq
+    bl _core_mem_eq
     cbz x0, 63f
     add x0, x28, #ENT_VAL
     LEAVE
@@ -1779,7 +1791,7 @@ val_ix_clone:
     mov x23, x0
     mov x1, x21
     mov x2, x22
-    bl _mem_copy
+    bl _core_mem_copy
     ldr x9, [x20, #ARR_ENTRIES]
     str x9, [x23, #IX_ENTRIES]
     str x23, [x20, #ARR_INDEX]
@@ -1810,7 +1822,7 @@ val_arr_append:
     ldr x9, [x19, #ARR_COUNT]
     mov x11, #ENT_SIZE
     mul x2, x9, x11
-    bl _mem_copy
+    bl _core_mem_copy
     str x24, [x19, #ARR_ENTRIES]
     str x23, [x19, #ARR_CAP]
 1:  ldr x9, [x19, #ARR_COUNT]
@@ -1841,14 +1853,14 @@ val_arr_append:
     add x0, x23, #ENT_VAL
     LEAVE
 
-// slot*|0 _arr_find(ARR*, kt,ka,kb)
-FN _arr_find
+// slot*|0 _core_arr_find(ARR*, kt,ka,kb)
+FN _core_arr_find
     ENTER
     mov x19, x0
     mov x0, x1
     mov x1, x2
     mov x2, x3
-    bl _arr_norm_key
+    bl _core_arr_norm_key
     mov x3, x2
     mov x2, x1
     mov x1, x0
@@ -1856,14 +1868,14 @@ FN _arr_find
     bl val_arr_lookup
     LEAVE
 
-// slot* _arr_slot(ARR*, kt,ka,kb) — find, or append a null entry
-FN _arr_slot
+// slot* _core_arr_slot(ARR*, kt,ka,kb) — find, or append a null entry
+FN _core_arr_slot
     ENTER
     mov x19, x0
     mov x0, x1
     mov x1, x2
     mov x2, x3
-    bl _arr_norm_key
+    bl _core_arr_norm_key
     mov x20, x0
     mov x21, x1
     mov x22, x2
@@ -1880,26 +1892,26 @@ FN _arr_slot
     bl val_arr_append
 1:  LEAVE
 
-// slot* _arr_push(ARR*) — $a[] = ...
-FN _arr_push
+// slot* _core_arr_push(ARR*) — $a[] = ...
+FN _core_arr_push
     ldr x2, [x0, #ARR_NEXT]
     mov x1, #V_INT
     mov x3, #0
     b val_arr_append
 
-// ARR* _arr_clone(ARR*) — shallow copy, owner 0; nested arrays become shared
-FN _arr_clone
+// ARR* _core_arr_clone(ARR*) — shallow copy, owner 0; nested arrays become shared
+FN _core_arr_clone
     ENTER
     mov x19, x0
     ldr x0, [x19, #ARR_COUNT]
-    bl _arr_new
+    bl _core_arr_new
     mov x20, x0
     ldr x21, [x19, #ARR_COUNT]
     mov x9, #ENT_SIZE
     mul x2, x21, x9
     ldr x0, [x20, #ARR_ENTRIES]
     ldr x1, [x19, #ARR_ENTRIES]
-    bl _mem_copy
+    bl _core_mem_copy
     str x21, [x20, #ARR_COUNT]
     ldr x9, [x19, #ARR_NEXT]
     str x9, [x20, #ARR_NEXT]
@@ -1921,9 +1933,9 @@ FN _arr_clone
     mov x0, x20
     LEAVE
 
-// ARR* _arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.
+// ARR* _core_arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.
 //   stdClass arrays (ARRF_OBJECT) are handles, like PHP objects: never cloned.
-FN _arr_cow
+FN _core_arr_cow
     ldr x1, [x0, #SLOT_A]
     ldr x9, [x1, #ARR_FLAGS]
     tst x9, #ARRF_OBJMASK           // objects are shared, never copied
@@ -1938,7 +1950,7 @@ FN _arr_cow
     str x19, [sp, #16]
     mov x19, x0
     mov x0, x1
-    bl _arr_clone
+    bl _core_arr_clone
     str x19, [x0, #ARR_OWNER]
     str x0, [x19, #SLOT_A]
     ldr x19, [sp, #16]
@@ -1972,7 +1984,7 @@ val_jreserve:
     mov x21, x0
     ldr x1, [x19, #JS_BUF]
     ldr x2, [x19, #JS_LEN]
-    bl _mem_copy
+    bl _core_mem_copy
     str x21, [x19, #JS_BUF]
     str x20, [x19, #JS_CAP]
 1:  ldp x21, x22, [sp, #32]
@@ -2015,7 +2027,7 @@ val_jputs:
     add x0, x10, x11
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -2026,7 +2038,7 @@ val_jputz:
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x19
     bl val_jputs
@@ -2192,7 +2204,7 @@ val_jrow:
     bl val_jputc
 3:  ldr x24, [x22, x23, lsl #3]
     mov x0, x24
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x24
     bl val_jstr
@@ -2200,7 +2212,7 @@ val_jrow:
     bl val_jputc
     ldr x24, [x20, x23, lsl #3]
     mov x0, x24
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x24
     bl val_jstr
@@ -2261,7 +2273,7 @@ val_jarr:
     madd x23, x22, x9, x21
     ldp x0, x1, [x23, #ENT_KEY]
     ldr x2, [x23, #ENT_KEY+SLOT_B]
-    bl _val_to_str                  // int keys become "0", "1", ...
+    bl _core_val_to_str                  // int keys become "0", "1", ...
     bl val_jstr
     mov x0, #58
     bl val_jputc
@@ -2321,7 +2333,7 @@ val_jval:
     bl val_jputc
     b 99f
 26: mov x0, x20                     // shortest round trip
-    bl _flt_json
+    bl _math_flt_json
     bl val_jputs
     b 99f
 30: mov x0, x20
@@ -2361,8 +2373,8 @@ val_jval:
     bl val_jputc
 99: LEAVE
 
-// (ptr, len) _val_json(t, a, b) — "" when the value has invalid UTF-8
-FN _val_json
+// (ptr, len) _core_val_json(t, a, b) — "" when the value has invalid UTF-8
+FN _core_val_json
     ENTER
     mov x19, x0
     mov x20, x1

@@ -1,13 +1,18 @@
 #!/bin/bash
-# tests/perf/run.sh — scale bounds: workloads that are O(n) with the array
+# Core/tests/perf/run.sh — scale bounds: workloads that are O(n) with the array
 # key index (V1) and O(n^2) without it. Each must finish within its bound
 # natively (a quadratic one takes 10-100x longer). Their results are
-# checked against PHP by tinker:arrays-index (tests/db); this only times.
+# checked against PHP by tinker:arrays-index (Core/tests/cases); this only times.
 # Under an emulator (RUNNER set, e.g. qemu) the timings mean nothing: skipped.
 #
-#   tests/perf/run.sh                  BIN=bin/ingot-<target> (make bin-path)
-cd "$(dirname "$0")/../.." || exit 1
-BIN=${BIN:-$(make -s bin-path)}
+#   Core/tests/perf/run.sh             BIN=<test host> (`ingot test` sets it; in the
+#                                      framework repository: make bin-path)
+HERE=$(cd "$(dirname "$0")/../.." && pwd -P) || exit 1
+if [ -z "${BIN:-}" ] && [ -f "$HERE/../framework.mk" ]; then
+    BIN=$(cd "$HERE/.." && pwd -P)/$(make -s -C "$HERE/.." bin-path)
+fi
+[ -n "${BIN:-}" ] || { echo "tests/perf/run.sh: set BIN= (or run \`ingot test\`)"; exit 1; }
+case $BIN in /*) ;; *) BIN=$(pwd -P)/$BIN ;; esac
 [ -x "$BIN" ] || { echo "no binary at $BIN (run make first)"; exit 1; }
 if [ -n "${RUNNER:-}" ]; then
     echo "  perf: skipped under $RUNNER (emulated timings)"; exit 0

@@ -55,10 +55,10 @@ l_v_e_key:   .asciz "Illegal offset type"
 #  Errors and memory
 # ============================================================================
 
-# void _val_set_error(msg_cstr) — first error wins. D5: "Division by zero" /
+# void _core_val_set_error(msg_cstr) — first error wins. D5: "Division by zero" /
 # "Modulo by zero" get the class DivisionByZeroError (T_val_exc); other
 # engine errors have none. Preserves every register but the flags.
-FN _val_set_error
+FN _core_val_set_error
     cmp qword ptr fs:[T_val_error], 0
     jne 9f
     mov qword ptr fs:[T_val_error], rdi
@@ -99,18 +99,18 @@ vse_same:
     jnz 1b
 9:  ret
 
-# void _val_throw(class_cstr, msg_cstr) — an exception of a PHP class
+# void _core_val_throw(class_cstr, msg_cstr) — an exception of a PHP class
 # (tinker prints "ERROR <class>: <msg>"); first error wins, as
-# _val_set_error. Both strings must live until the request ends.
-FN _val_throw
+# _core_val_set_error. Both strings must live until the request ends.
+FN _core_val_throw
     cmp qword ptr fs:[T_val_error], 0
     jne 1f
     mov qword ptr fs:[T_val_error], rsi
     mov qword ptr fs:[T_val_exc], rdi
 1:  ret
 
-# void _val_clear_error() — no error (T_val_error, T_val_exc)
-FN _val_clear_error
+# void _core_val_clear_error() — no error (T_val_error, T_val_exc)
+FN _core_val_clear_error
     mov qword ptr fs:[T_val_error], 0
     mov qword ptr fs:[T_val_exc], 0
     ret
@@ -118,11 +118,11 @@ FN _val_clear_error
 # ptr val_alloc(size) — arena allocation; never 0 (sets the error instead)
 val_alloc:
     sub rsp, 8
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jnz 1f
     lea rdi, [rip + l_v_e_oom]
-    call _val_set_error
+    call _core_val_set_error
     TLA rax, T_val_trash
 1:  add rsp, 8
     ret
@@ -206,7 +206,7 @@ val_int_str:
     mov byte ptr [rsi], 45
     inc rsi
     neg rdi                             # INT64_MIN stays 2^63 as unsigned
-1:  call _uint_to_str
+1:  call _core_uint_to_str
     mov rdx, rbx
     shr rdx, 63
     add rdx, rax
@@ -217,19 +217,19 @@ val_int_str:
     pop rbx
     ret
 
-# (type, value, info) _val_is_numeric(ptr, len) — a PHP 8 numeric string:
+# (type, value, info) _core_val_is_numeric(ptr, len) — a PHP 8 numeric string:
 #   type 0 (not numeric), V_INT (value = int) or V_FLOAT (value = bits);
-#   info as _num_scan (Float.<arch>.s), trailing data never allowed
-FN _val_is_numeric
+#   info as _math_num_scan (Float.<arch>.s), trailing data never allowed
+FN _core_val_is_numeric
     xor edx, edx
-    jmp _num_scan
+    jmp _math_num_scan
 
 # ============================================================================
 #  Conversions
 # ============================================================================
 
-# int _val_to_int(t, a, b) — the (int) cast
-FN _val_to_int
+# int _core_val_to_int(t, a, b) — the (int) cast
+FN _core_val_to_int
     cmp rdi, V_INT
     je 1f
     cmp rdi, V_FLOAT
@@ -254,11 +254,11 @@ FN _val_to_int
     mov rdi, rsi
     mov rsi, rdx
     mov edx, 1
-    call _num_scan
+    call _math_num_scan
     cmp rax, V_FLOAT
     jne 7f
     mov rdi, rdx
-    call _flt_to_int_cap                # saturating, like strtol
+    call _math_flt_to_int_cap                # saturating, like strtol
     add rsp, 8
     ret
 7:  xor ecx, ecx
@@ -268,7 +268,7 @@ FN _val_to_int
     add rsp, 8
     ret
 6:  mov rdi, rsi
-    jmp _flt_to_int
+    jmp _math_flt_to_int
 3:  test byte ptr [rsi + ARR_FLAGS], ARRF_OBJECT
     jnz 5f
     xor eax, eax
@@ -280,8 +280,8 @@ FN _val_to_int
 5:  mov eax, 1
     ret
 
-# bool _val_truthy(t, a, b)
-FN _val_truthy
+# bool _core_val_truthy(t, a, b)
+FN _core_val_truthy
     cmp rdi, V_BOOL
     je 1f
     cmp rdi, V_FLOAT                    # 0.0 and -0.0 are false, NAN is true
@@ -331,8 +331,8 @@ FN _val_truthy
 8:  xor eax, eax
     ret
 
-# (ptr, len) _val_to_str(t, a, b)
-FN _val_to_str
+# (ptr, len) _core_val_to_str(t, a, b)
+FN _core_val_to_str
     cmp rdi, V_STR
     je 1f
     cmp rdi, V_HTML
@@ -347,9 +347,9 @@ FN _val_to_str
     je 6f
     cmp rdi, V_OBJECT
     jne 9f
-    jmp _obj_to_str
+    jmp _core_obj_to_str
 6:  mov rdi, rsi                        # precision 14
-    jmp _flt_to_str
+    jmp _math_flt_to_str
 9:  lea rax, [rip + l_v_empty]          # null, false, tables, rows
     xor edx, edx
     ret
@@ -370,13 +370,17 @@ FN _val_to_str
     mov edx, 5
     ret
 5:  lea rdi, [rip + l_v_e_obj2s]
-    call _val_set_error
+    call _core_val_set_error
     jmp 9b
-7:  jmp _coll_to_str
+7:  mov r11, rsi                       # an array class's __toString (ARRAY_CLASS)
+    call _core_arr_class
+    test rax, rax
+    jz 9b
+    jmp qword ptr [rax + AC_TOSTR]
 
-# bits _val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
+# bits _core_val_to_float(t, a, b) — the (float) cast, zval_get_double: strings
 #   take their leading number (zend_strtod), 0 when there is none
-FN _val_to_float
+FN _core_val_to_float
     cmp rdi, V_FLOAT
     je 1f
     cmp rdi, V_STR
@@ -409,10 +413,10 @@ FN _val_to_float
     ret
 2:  mov rdi, rsi
     mov rsi, rdx
-    jmp _flt_strtod
+    jmp _math_flt_strtod
 
-# int _val_count(t, a, b)
-FN _val_count
+# int _core_val_count(t, a, b)
+FN _core_val_count
     cmp rdi, V_ARRAY
     jne 1f
     test byte ptr [rsi + ARR_FLAGS], ARRF_OBJECT
@@ -430,7 +434,7 @@ FN _val_count
 3:  mov rax, rdx
     ret
 4:  lea rdi, [rip + l_v_e_count]
-    call _val_set_error
+    call _core_val_set_error
     xor eax, eax
     ret
 
@@ -459,12 +463,12 @@ val_strcmp:
     cmovb rax, r10
     ret
 
-# -1/0/1 _val_compare(t1,a1,b1, t2,a2,b2) — PHP 8 <=>
+# -1/0/1 _core_val_compare(t1,a1,b1, t2,a2,b2) — PHP 8 <=>
 #   Uncomparable pairs (different array keys, distinct objects) give 1.
 #   rbx t1, r12 a1, r13 b1, r14 t2, r15 a2, [rsp] b2,
 #   [rsp+8] entry cursor, [rsp+16] remaining / saved int,
 #   [rsp+32..56] numeric strings: type 1, value 1, overflow 1, type 2
-FN _val_compare
+FN _core_val_compare
     ENTER 64
     mov rbx, rdi
     mov r12, rsi
@@ -527,7 +531,7 @@ FN _val_compare
 11: mov rdi, r14
     mov rsi, r15
     mov rdx, qword ptr [rsp]
-    call _val_truthy
+    call _core_val_truthy
     neg rax
     jmp 99f
 # x <=> null
@@ -540,18 +544,18 @@ FN _val_compare
 21: mov rdi, rbx
     mov rsi, r12
     mov rdx, r13
-    call _val_truthy
+    call _core_val_truthy
     jmp 99f
 # bool <=> x
 30: mov rdi, rbx
     mov rsi, r12
     mov rdx, r13
-    call _val_truthy
+    call _core_val_truthy
     mov qword ptr [rsp + 16], rax
     mov rdi, r14
     mov rsi, r15
     mov rdx, qword ptr [rsp]
-    call _val_truthy
+    call _core_val_truthy
     mov rcx, qword ptr [rsp + 16]
     sub rcx, rax
     mov rax, rcx
@@ -567,7 +571,7 @@ FN _val_compare
 # int <=> string: numeric strings compare as numbers, else as strings
 50: mov rdi, r15
     mov rsi, qword ptr [rsp]
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 51f
     cmp rax, V_FLOAT
@@ -588,7 +592,7 @@ FN _val_compare
 # string <=> int
 60: mov rdi, r12
     mov rsi, r13
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 61f
     cmp rax, V_FLOAT
@@ -609,7 +613,7 @@ FN _val_compare
 # string <=> string
 70: mov rdi, r12
     mov rsi, r13
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 71f
     mov qword ptr [rsp + 32], rax       # type, value, overflow (-1/0/1)
@@ -623,7 +627,7 @@ FN _val_compare
     mov qword ptr [rsp + 48], r8
     mov rdi, r15
     mov rsi, qword ptr [rsp]
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 71f
     mov qword ptr [rsp + 56], rax
@@ -710,7 +714,7 @@ FN _val_compare
     jp 111f
     mov rdi, r15
     mov rsi, qword ptr [rsp]
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 124f
     movq xmm1, rdx
@@ -720,7 +724,7 @@ FN _val_compare
 123: movq xmm0, r12
     jmp 110f
 124: mov rdi, r12                       # non-numeric: as strings
-    call _flt_to_str
+    call _math_flt_to_str
     mov rdi, rax
     mov rsi, rdx
     mov rdx, r15
@@ -738,7 +742,7 @@ FN _val_compare
     jp 111f
     mov rdi, r12
     mov rsi, r13
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 128f
     movq xmm0, rdx
@@ -748,7 +752,7 @@ FN _val_compare
 127: movq xmm1, r15
     jmp 110f
 128: mov rdi, r15
-    call _flt_to_str
+    call _math_flt_to_str
     mov rcx, rdx
     mov rdx, rax
     mov rdi, r12
@@ -806,7 +810,7 @@ FN _val_compare
     mov rdi, qword ptr [r10 + ENT_VAL]
     mov rsi, qword ptr [r10 + ENT_VAL + 8]
     mov rdx, qword ptr [r10 + ENT_VAL + 16]
-    call _val_compare
+    call _core_val_compare
     test rax, rax
     jnz 99f
     add qword ptr [rsp + 8], ENT_SIZE
@@ -885,20 +889,20 @@ val_is_obj:
 2:  xor eax, eax
     ret
 
-# bool _val_loose_eq(t1,a1,b1, t2,a2,b2) — PHP 8 ==
-FN _val_loose_eq
+# bool _core_val_loose_eq(t1,a1,b1, t2,a2,b2) — PHP 8 ==
+FN _core_val_loose_eq
     sub rsp, 8
-    call _val_compare
+    call _core_val_compare
     add rsp, 8
     test rax, rax
     sete al
     movzx eax, al
     ret
 
-# bool _val_strict_eq(t1,a1,b1, t2,a2,b2) — ===
+# bool _core_val_strict_eq(t1,a1,b1, t2,a2,b2) — ===
 #   rbx t1, r12 a1, r13 b1, r14 t2, r15 a2, [rsp+24] b2,
 #   [rsp] remaining, [rsp+8] / [rsp+16] entry cursors
-FN _val_strict_eq
+FN _core_val_strict_eq
     ENTER 32
     mov rbx, rdi
     mov r12, rsi
@@ -944,7 +948,7 @@ FN _val_strict_eq
     mov rdi, r12
     mov rsi, r15
     mov rdx, r13
-    call _mem_eq
+    call _core_mem_eq
     jmp 99f
 4:  cmp r12, r15
     je 9f
@@ -970,7 +974,7 @@ FN _val_strict_eq
     mov rcx, qword ptr [r11]
     mov r8, qword ptr [r11 + 8]
     mov r9, qword ptr [r11 + 16]
-    call _val_strict_eq
+    call _core_val_strict_eq
     test rax, rax
     jz 8f
     mov r10, qword ptr [rsp + 8]
@@ -981,7 +985,7 @@ FN _val_strict_eq
     mov rcx, qword ptr [r11 + ENT_VAL]
     mov r8, qword ptr [r11 + ENT_VAL + 8]
     mov r9, qword ptr [r11 + ENT_VAL + 16]
-    call _val_strict_eq
+    call _core_val_strict_eq
     test rax, rax
     jz 8f
     add qword ptr [rsp + 8], ENT_SIZE
@@ -1033,7 +1037,7 @@ val_num:
     mov rdi, rsi
     mov rsi, rdx
     mov edx, 1
-    call _num_scan
+    call _math_num_scan
     xor ecx, ecx
     test rax, rax
     setnz cl
@@ -1057,7 +1061,7 @@ val_mod_int:
     ret
 1:  sub rsp, 8
     mov rdi, rsi
-    call _flt_to_int
+    call _math_flt_to_int
     mov edx, 1
     add rsp, 8
     ret
@@ -1065,13 +1069,13 @@ val_mod_int:
     mov rdi, rsi
     mov rsi, rdx
     mov edx, 1
-    call _num_scan
+    call _math_num_scan
     test rax, rax
     jz 3f
     cmp rax, V_FLOAT
     jne 4f
     mov rdi, rdx
-    call _flt_to_int_cap
+    call _math_flt_to_int_cap
     mov rdx, rax
 4:  mov rax, rdx
     mov edx, 1
@@ -1081,22 +1085,22 @@ val_mod_int:
     add rsp, 8
     ret
 
-FN _val_add
+FN _core_val_add
     xor eax, eax
     jmp val_arith
-FN _val_sub
+FN _core_val_sub
     mov eax, 1
     jmp val_arith
-FN _val_mul
+FN _core_val_mul
     mov eax, 2
     jmp val_arith
-FN _val_div
+FN _core_val_div
     mov eax, 3
     jmp val_arith
-FN _val_mod
+FN _core_val_mod
     mov eax, 4
     jmp val_arith
-FN _val_pow
+FN _core_val_pow
     mov eax, 5
     jmp val_arith
 
@@ -1244,7 +1248,7 @@ val_arith:
     movq rdi, xmm0
     cvtsi2sd xmm1, r15
     movq rsi, xmm1
-    call _flt_pow
+    call _math_flt_pow
     movq xmm0, r13
     movq xmm1, rax
     mulsd xmm0, xmm1
@@ -1254,7 +1258,7 @@ val_arith:
     movq rdi, xmm0
     cvtsi2sd xmm1, r15
     movq rsi, xmm1
-    call _flt_pow
+    call _math_flt_pow
     cvtsi2sd xmm0, r13
     movq xmm1, rax
     mulsd xmm0, xmm1
@@ -1269,7 +1273,7 @@ val_arith:
     movq r15, xmm0
 52: mov rdi, r12
     mov rsi, r15
-    call _flt_pow
+    call _math_flt_pow
     movq xmm0, rax
     jmp 69f
 # + - * / on doubles
@@ -1305,7 +1309,7 @@ val_arith:
 # array + array: union, the left operand's keys win
 #   r13 = entry cursor of op2, r14 = remaining, [rsp+16] = result
 70: mov rdi, r12
-    call _arr_clone
+    call _core_arr_clone
     mov qword ptr [rsp + 16], rax
     mov r13, qword ptr [r15 + ARR_ENTRIES]
     mov r14, qword ptr [r15 + ARR_COUNT]
@@ -1344,27 +1348,27 @@ val_arith:
 83: lea rdi, [rip + l_v_e_div0]
     jmp 89f
 84: lea rdi, [rip + l_v_e_mod0]
-89: call _val_set_error
+89: call _core_val_set_error
     xor eax, eax
 90: mov rdx, rax
     mov eax, V_INT
     xor ecx, ecx
 99: LEAVE
 
-# (V_STR, ptr, len) _val_concat(t1,a1,b1, t2,a2,b2)
+# (V_STR, ptr, len) _core_val_concat(t1,a1,b1, t2,a2,b2)
 #   rbx/r12 = left string, r13/r14 = right string, r15 = buffer
-FN _val_concat
+FN _core_val_concat
     ENTER 16
     mov r14, rcx
     mov r15, r8
     mov qword ptr [rsp], r9
-    call _val_to_str
+    call _core_val_to_str
     mov rbx, rax
     mov r12, rdx
     mov rdi, r14
     mov rsi, r15
     mov rdx, qword ptr [rsp]
-    call _val_to_str
+    call _core_val_to_str
     mov r13, rax
     mov r14, rdx
     test r14, r14
@@ -1383,11 +1387,11 @@ FN _val_concat
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     mov rdi, rax
     mov rsi, r13
     mov rdx, r14
-    call _mem_copy
+    call _core_mem_copy
     mov byte ptr [rax], 0
     mov rdx, r15
     lea rcx, [r12 + r14]
@@ -1420,7 +1424,7 @@ val_key_int:
 2:  sub rsp, 8
     mov rdi, rsi
     mov rsi, rdx
-    call _val_is_numeric
+    call _core_val_is_numeric
     xor ecx, ecx
     cmp rax, V_INT                      # integer strings only
     sete cl
@@ -1430,7 +1434,7 @@ val_key_int:
     ret
 3:  sub rsp, 8
     mov rdi, rsi
-    call _flt_to_int
+    call _math_flt_to_int
     mov edx, 1
     add rsp, 8
     ret
@@ -1451,7 +1455,7 @@ val_row_col:
     mov rdi, r13
     mov rsi, r14
     mov rdx, qword ptr [rbx + rax*8]
-    call _slice_eq_cstr
+    call _core_slice_eq_cstr
     test rax, rax
     jnz 2f
     inc qword ptr [rsp]
@@ -1459,7 +1463,7 @@ val_row_col:
 2:  mov rax, qword ptr [rsp]
     mov rbx, qword ptr [r12 + rax*8]
     mov rdi, rbx
-    call _str_len
+    call _core_str_len
     mov rcx, rax
     mov rdx, rbx
     mov eax, V_STR
@@ -1469,9 +1473,9 @@ val_row_col:
     xor ecx, ecx
 99: LEAVE
 
-# (t,a,b) _val_index(t,a,b, kt,ka,kb) — $x[k]
+# (t,a,b) _core_val_index(t,a,b, kt,ka,kb) — $x[k]
 #   rbx t, r12 a, r13 b, r14 kt, r15 ka, [rsp] kb
-FN _val_index
+FN _core_val_index
     ENTER 16
     mov rbx, rdi
     mov r12, rsi
@@ -1498,13 +1502,13 @@ FN _val_index
 10: test byte ptr [r12 + ARR_FLAGS], ARRF_OBJECT
     jz 11f
     lea rdi, [rip + l_v_e_objarr]
-    call _val_set_error
+    call _core_val_set_error
     jmp 98f
 11: mov rdi, r12
     mov rsi, r14
     mov rdx, r15
     mov rcx, qword ptr [rsp]
-    call _arr_find
+    call _core_arr_find
     test rax, rax
     jz 98f
     mov rdx, qword ptr [rax + SLOT_A]
@@ -1519,7 +1523,7 @@ FN _val_index
     test rdx, rdx
     jnz 21f
     lea rdi, [rip + l_v_e_stroff]
-    call _val_set_error
+    call _core_val_set_error
     jmp 98f
 21: test rax, rax
     jns 22f
@@ -1562,11 +1566,11 @@ FN _val_index
     xor ecx, ecx
 99: LEAVE
 
-# (t,a,b) _val_prop(t,a,b, name_ptr, name_len) — $x->name
-FN _val_prop
+# (t,a,b) _core_val_prop(t,a,b, name_ptr, name_len) — $x->name
+FN _core_val_prop
     cmp rdi, V_OBJECT
     jne 1f
-    jmp _obj_prop
+    jmp _core_obj_prop
 1:  cmp rdi, V_ROW
     jne 2f
     mov rdi, rsi
@@ -1578,13 +1582,17 @@ FN _val_prop
     jne 9f
     test byte ptr [rsi + ARR_FLAGS], ARRF_COLL
     jz 3f
-    jmp _coll_prop                      # D6: Collection::__get
+    mov r11, rsi                        # an array class's __get (ARRAY_CLASS)
+    call _core_arr_class
+    test rax, rax
+    jz 3f
+    jmp qword ptr [rax + AC_PROP]
 3:  sub rsp, 8
     mov rdi, rsi
     mov esi, V_STR
     mov rdx, rcx
     mov rcx, r8
-    call _arr_find
+    call _core_arr_find
     add rsp, 8
     test rax, rax
     jz 9f
@@ -1601,8 +1609,8 @@ FN _val_prop
 #  Arrays
 # ============================================================================
 
-# ARR* _arr_new(cap)
-FN _arr_new
+# ARR* _core_arr_new(cap)
+FN _core_arr_new
     push rbx
     mov rbx, rdi
     cmp rbx, 4
@@ -1622,8 +1630,8 @@ FN _arr_new
     pop rbx
     ret
 
-# (t,a,b) _arr_norm_key(t,a,b) — PHP array-key normalisation
-FN _arr_norm_key
+# (t,a,b) _core_arr_norm_key(t,a,b) — PHP array-key normalisation
+FN _core_arr_norm_key
     cmp rdi, V_INT
     jne 1f
     mov rax, rdi
@@ -1640,7 +1648,7 @@ FN _arr_norm_key
     jne 2f
     sub rsp, 8
     mov rdi, rsi
-    call _flt_to_int
+    call _math_flt_to_int
     mov rdx, rax
     mov eax, V_INT
     xor ecx, ecx
@@ -1655,7 +1663,7 @@ FN _arr_norm_key
     cmp rdi, V_UNDEF
     je 8f
     lea rdi, [rip + l_v_e_key]          # arrays/objects as keys
-    call _val_set_error
+    call _core_val_set_error
 8:  mov eax, V_STR
     lea rdx, [rip + l_v_empty]
     xor ecx, ecx
@@ -1707,7 +1715,7 @@ val_arr_lookup:
     mov rdi, rax
     mov rsi, r12
     mov rdx, r13
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jnz 9f
 3:  add r14, ENT_SIZE
@@ -1752,7 +1760,7 @@ val_arr_lookup:
     mov rdi, rax
     mov rsi, r12
     mov rdx, r13
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jz 63f
     mov rax, qword ptr [rsp + 16]
@@ -1914,7 +1922,7 @@ val_ix_clone:
     mov rdi, rax
     mov rsi, r13
     mov rdx, r14
-    call _mem_copy
+    call _core_mem_copy
     mov rax, qword ptr [r12 + ARR_ENTRIES]
     mov qword ptr [r15 + IX_ENTRIES], rax
     mov qword ptr [r12 + ARR_INDEX], r15
@@ -1945,7 +1953,7 @@ val_arr_append:
     mov rdi, rax
     mov rsi, qword ptr [rbx + ARR_ENTRIES]
     imul rdx, qword ptr [rbx + ARR_COUNT], ENT_SIZE
-    call _mem_copy
+    call _core_mem_copy
     mov rax, qword ptr [rsp]
     mov qword ptr [rbx + ARR_ENTRIES], rax
     mov qword ptr [rbx + ARR_CAP], r15
@@ -1980,27 +1988,27 @@ val_arr_append:
     lea rax, [r15 + ENT_VAL]
     LEAVE
 
-# slot*|0 _arr_find(ARR*, kt,ka,kb)
-FN _arr_find
+# slot*|0 _core_arr_find(ARR*, kt,ka,kb)
+FN _core_arr_find
     ENTER
     mov rbx, rdi
     mov rdi, rsi
     mov rsi, rdx
     mov rdx, rcx
-    call _arr_norm_key
+    call _core_arr_norm_key
     mov rdi, rbx
     mov rsi, rax                        # rdx, rcx = key a, b
     call val_arr_lookup
     LEAVE
 
-# slot* _arr_slot(ARR*, kt,ka,kb) — find, or append a null entry
-FN _arr_slot
+# slot* _core_arr_slot(ARR*, kt,ka,kb) — find, or append a null entry
+FN _core_arr_slot
     ENTER
     mov rbx, rdi
     mov rdi, rsi
     mov rsi, rdx
     mov rdx, rcx
-    call _arr_norm_key
+    call _core_arr_norm_key
     mov r12, rax
     mov r13, rdx
     mov r14, rcx
@@ -2016,25 +2024,25 @@ FN _arr_slot
     call val_arr_append
 1:  LEAVE
 
-# slot* _arr_push(ARR*) — $a[] = ...
-FN _arr_push
+# slot* _core_arr_push(ARR*) — $a[] = ...
+FN _core_arr_push
     mov rdx, qword ptr [rdi + ARR_NEXT]
     mov esi, V_INT
     xor ecx, ecx
     jmp val_arr_append
 
-# ARR* _arr_clone(ARR*) — shallow copy, owner 0; nested arrays become shared
-FN _arr_clone
+# ARR* _core_arr_clone(ARR*) — shallow copy, owner 0; nested arrays become shared
+FN _core_arr_clone
     ENTER
     mov rbx, rdi
     mov rdi, qword ptr [rbx + ARR_COUNT]
-    call _arr_new
+    call _core_arr_new
     mov r12, rax
     mov r13, qword ptr [rbx + ARR_COUNT]
     imul rdx, r13, ENT_SIZE
     mov rdi, qword ptr [r12 + ARR_ENTRIES]
     mov rsi, qword ptr [rbx + ARR_ENTRIES]
-    call _mem_copy
+    call _core_mem_copy
     mov qword ptr [r12 + ARR_COUNT], r13
     mov rax, qword ptr [rbx + ARR_NEXT]
     mov qword ptr [r12 + ARR_NEXT], rax
@@ -2056,9 +2064,9 @@ FN _arr_clone
     mov rax, r12
     LEAVE
 
-# ARR* _arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.
+# ARR* _core_arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.
 #   stdClass arrays (ARRF_OBJECT) are handles, like PHP objects: never cloned.
-FN _arr_cow
+FN _core_arr_cow
     mov rax, qword ptr [rdi + SLOT_A]
     test byte ptr [rax + ARR_FLAGS], ARRF_OBJMASK
     jnz 1f                              # objects are shared, never copied
@@ -2068,7 +2076,7 @@ FN _arr_cow
 2:  push rbx
     mov rbx, rdi
     mov rdi, rax
-    call _arr_clone
+    call _core_arr_clone
     mov qword ptr [rax + ARR_OWNER], rbx
     mov qword ptr [rbx + SLOT_A], rax
     pop rbx
@@ -2101,7 +2109,7 @@ val_jreserve:
     mov rdi, rax
     mov rsi, qword ptr fs:[T_val_jstate + JS_BUF]
     mov rdx, qword ptr fs:[T_val_jstate + JS_LEN]
-    call _mem_copy
+    call _core_mem_copy
     mov qword ptr fs:[T_val_jstate + JS_BUF], r12
     mov qword ptr fs:[T_val_jstate + JS_CAP], rbx
 1:  add rsp, 8
@@ -2139,7 +2147,7 @@ val_jputs:
     lea rdi, [rax + rcx]
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     add rsp, 8
     pop r12
     pop rbx
@@ -2149,7 +2157,7 @@ val_jputs:
 val_jputz:
     push rbx
     mov rbx, rdi
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, rbx
     call val_jputs
@@ -2324,7 +2332,7 @@ val_jrow:
     call val_jputc
 3:  mov rbx, qword ptr [r14 + r15*8]
     mov rdi, rbx
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, rbx
     call val_jstr
@@ -2332,7 +2340,7 @@ val_jrow:
     call val_jputc
     mov rbx, qword ptr [r12 + r15*8]
     mov rdi, rbx
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, rbx
     call val_jstr
@@ -2396,7 +2404,7 @@ val_jarr:
     mov rdi, qword ptr [r15 + ENT_KEY]
     mov rsi, qword ptr [r15 + ENT_KEY + SLOT_A]
     mov rdx, qword ptr [r15 + ENT_KEY + SLOT_B]
-    call _val_to_str                    # int keys become "0", "1", ...
+    call _core_val_to_str                    # int keys become "0", "1", ...
     mov rdi, rax
     mov rsi, rdx
     call val_jstr
@@ -2462,7 +2470,7 @@ val_jval:
     call val_jputc
     jmp 99f
 26: mov rdi, r12                        # shortest round trip
-    call _flt_json
+    call _math_flt_json
     mov rdi, rax
     mov rsi, rdx
     call val_jputs
@@ -2509,8 +2517,8 @@ val_jval:
     call val_jputc
 99: LEAVE
 
-# (ptr, len) _val_json(t, a, b) — "" when the value has invalid UTF-8
-FN _val_json
+# (ptr, len) _core_val_json(t, a, b) — "" when the value has invalid UTF-8
+FN _core_val_json
     ENTER
     mov qword ptr fs:[T_val_jstate + JS_BUF], 0
     mov qword ptr fs:[T_val_jstate + JS_LEN], 0

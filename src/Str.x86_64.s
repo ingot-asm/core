@@ -4,8 +4,8 @@
 # ============================================================================
 .include "ingot.inc"
 
-# size_t _str_len(cstr)
-FN _str_len
+# size_t _core_str_len(cstr)
+FN _core_str_len
     mov rax, rdi
 1:  cmp byte ptr [rax], 0
     je 2f
@@ -14,15 +14,15 @@ FN _str_len
 2:  sub rax, rdi
     ret
 
-# dst_end _mem_copy(dst, src, len)
-FN _mem_copy
+# dst_end _core_mem_copy(dst, src, len)
+FN _core_mem_copy
     mov rcx, rdx
     rep movsb
     mov rax, rdi
     ret
 
-# dst_end _buf_cstr(dst, cstr)   — copies without the NUL
-FN _buf_cstr
+# dst_end _core_buf_cstr(dst, cstr)   — copies without the NUL
+FN _core_buf_cstr
 1:  movzx eax, byte ptr [rsi]
     test eax, eax
     jz 2f
@@ -33,8 +33,8 @@ FN _buf_cstr
 2:  mov rax, rdi
     ret
 
-# bool _mem_eq(a, b, len)
-FN _mem_eq
+# bool _core_mem_eq(a, b, len)
+FN _core_mem_eq
     test rdx, rdx
     jz 2f
 1:  movzx eax, byte ptr [rdi]
@@ -50,8 +50,8 @@ FN _mem_eq
 3:  xor eax, eax
     ret
 
-# bool _slice_eq_cstr(ptr, len, cstr)
-FN _slice_eq_cstr
+# bool _core_slice_eq_cstr(ptr, len, cstr)
+FN _core_slice_eq_cstr
 1:  test rsi, rsi
     jz 2f
     movzx eax, byte ptr [rdi]
@@ -71,8 +71,8 @@ FN _slice_eq_cstr
 3:  xor eax, eax
     ret
 
-# bool _slice_starts_cstr(ptr, len, cstr)
-FN _slice_starts_cstr
+# bool _core_slice_starts_cstr(ptr, len, cstr)
+FN _core_slice_starts_cstr
 1:  movzx ecx, byte ptr [rdx]
     inc rdx
     test ecx, ecx
@@ -90,8 +90,8 @@ FN _slice_starts_cstr
 3:  xor eax, eax
     ret
 
-# bool _slice_ends_cstr(ptr, len, cstr)
-FN _slice_ends_cstr
+# bool _core_slice_ends_cstr(ptr, len, cstr)
+FN _core_slice_ends_cstr
     xor ecx, ecx
 1:  cmp byte ptr [rdx + rcx], 0
     je 2f
@@ -116,8 +116,8 @@ FN _slice_ends_cstr
 5:  mov eax, 1
     ret
 
-# index _mem_find(hay, haylen, needle, needlelen)  -> -1 if absent
-FN _mem_find
+# index _core_mem_find(hay, haylen, needle, needlelen)  -> -1 if absent
+FN _core_mem_find
     test rcx, rcx
     jz 9f
     cmp rcx, rsi
@@ -150,17 +150,17 @@ FN _mem_find
 9:  xor eax, eax
     ret
 
-# index _mem_find_cstr(hay, haylen, cstr)
-FN _mem_find_cstr
+# index _core_mem_find_cstr(hay, haylen, cstr)
+FN _core_mem_find_cstr
     xor ecx, ecx
 1:  cmp byte ptr [rdx + rcx], 0
     je 2f
     inc rcx
     jmp 1b
-2:  jmp _mem_find
+2:  jmp _core_mem_find
 
-# index _mem_find_ci(hay, haylen, lowercase_cstr) — ASCII case-insensitive
-FN _mem_find_ci
+# index _core_mem_find_ci(hay, haylen, lowercase_cstr) — ASCII case-insensitive
+FN _core_mem_find_ci
     xor ecx, ecx
 0:  cmp byte ptr [rdx + rcx], 0
     je 1f
@@ -198,8 +198,8 @@ FN _mem_find_ci
 9:  xor eax, eax
     ret
 
-# index _mem_chr(ptr, len, byte) -> -1 if absent
-FN _mem_chr
+# index _core_mem_chr(ptr, len, byte) -> -1 if absent
+FN _core_mem_chr
     xor eax, eax
 1:  cmp rax, rsi
     jae 2f
@@ -210,8 +210,8 @@ FN _mem_chr
 2:  mov rax, -1
 3:  ret
 
-# (value, ok) _parse_uint(ptr, len) — skips leading spaces, stops at non-digit
-FN _parse_uint
+# (value, ok) _core_parse_uint(ptr, len) — skips leading spaces, stops at non-digit
+FN _core_parse_uint
     xor eax, eax
     xor ecx, ecx                    # digits seen
 1:  test rsi, rsi
@@ -238,8 +238,8 @@ FN _parse_uint
     setne dl
     ret
 
-# len _uint_to_str(n, buf)
-FN _uint_to_str
+# len _core_uint_to_str(n, buf)
+FN _core_uint_to_str
     sub rsp, 32
     mov rax, rdi
     xor ecx, ecx
@@ -261,19 +261,19 @@ FN _uint_to_str
     add rsp, 32
     ret
 
-# dst_end _buf_uint(dst, n)
-FN _buf_uint
+# dst_end _core_buf_uint(dst, n)
+FN _core_buf_uint
     push rbx
     mov rbx, rdi
     mov rdi, rsi
     mov rsi, rbx
-    call _uint_to_str
+    call _core_uint_to_str
     add rax, rbx
     pop rbx
     ret
 
-# dst_end _buf_uint2(dst, n) — zero-padded to two digits
-FN _buf_uint2
+# dst_end _core_buf_uint2(dst, n) — zero-padded to two digits
+FN _core_buf_uint2
     mov rax, rsi
     xor edx, edx
     mov ecx, 10
@@ -285,8 +285,8 @@ FN _buf_uint2
     lea rax, [rdi + 2]
     ret
 
-# (ptr, len) _trim(ptr, len)  — strips bytes <= ' ' from both ends
-FN _trim
+# (ptr, len) _core_trim(ptr, len)  — strips bytes <= ' ' from both ends
+FN _core_trim
 1:  test rsi, rsi
     jz 9f
     cmp byte ptr [rdi], 32
@@ -302,20 +302,20 @@ FN _trim
     mov rdx, rsi
     ret
 
-# (ptr, len) _url_decode(ptr, len) — form decoding ('+' and %XX) into the arena
-# (ptr, len) _url_decode_path(ptr, len) — path decoding (%XX only)
+# (ptr, len) _core_url_decode(ptr, len) — form decoding ('+' and %XX) into the arena
+# (ptr, len) _core_url_decode_path(ptr, len) — path decoding (%XX only)
 # Note: as in the arm64 original, the mode flag is set but not consulted, so
 # the path variant also turns '+' into a space.
-FN _url_decode_path
+FN _core_url_decode_path
     jmp 0f
-FN _url_decode
+FN _core_url_decode
 0:  push rbx
     push r12
     push r13                        # rsp is now 16-aligned
     mov rbx, rdi
     mov r12, rsi
     lea rdi, [rsi + 1]
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 8f
     mov r13, rax                    # dst base
@@ -374,8 +374,8 @@ FN _url_decode
     pop rbx
     ret
 
-# bool _str_cmp_eq(cstr a, cstr b)
-FN _str_cmp_eq
+# bool _core_str_cmp_eq(cstr a, cstr b)
+FN _core_str_cmp_eq
 1:  movzx eax, byte ptr [rdi]
     movzx ecx, byte ptr [rsi]
     inc rdi

@@ -5,19 +5,20 @@
 #  and nothing depends on link order (records are ranked by their order key;
 #  equal keys fall back to the record's address).
 #
-#    void _hooks_run(kind, arg)            every fn(arg) of kind, ascending order
-#    fn   _hook_find(kind)                 the fn of kind with the highest order, or 0
-#    fn   _command_find(name_cstr)         the command's fn (highest order), or 0
-#    tab  _driver_find(name_cstr)          the driver's table, or 0
-#    void _reg_sort(start, end, size, keyoff)  sort records by order, stably (boot)
+#    void _core_hooks_run(kind, arg)            every fn(arg) of kind, ascending order
+#    fn   _core_hook_find(kind)                 the fn of kind with the highest order, or 0
+#    fn   _core_command_find(name_cstr)         the command's fn (highest order), or 0
+#    tab  _core_driver_find(name_cstr)          the driver's table, or 0
+#    rec  _core_arr_class                       an array class's record (custom convention, below)
+#    void _core_reg_sort(start, end, size, keyoff)  sort records by order, stably (boot)
 # ============================================================================
 .include "ingot.inc"
 
-# void _hooks_run(kind, arg)
+# void _core_hooks_run(kind, arg)
 #   rbx kind  r12 arg  r13 last order  r14 last record  r15 best record
 #   scan: rsi cursor, rdi end, r8/r9 (each pass rescans from the start, so
 #   nothing caller-saved lives across the hook's call)
-FN _hooks_run
+FN _core_hooks_run
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -56,8 +57,8 @@ FN _hooks_run
     jmp 1b
 9:  LEAVE
 
-# fn _hook_find(kind) — the highest order wins
-FN _hook_find
+# fn _core_hook_find(kind) — the highest order wins
+FN _core_hook_find
     REG_BOUNDS rsi, rdx, hooks
     xor ecx, ecx                            # best record
 1:  cmp rsi, rdx
@@ -78,9 +79,9 @@ FN _hook_find
     mov rax, qword ptr [rcx + 16]
 5:  ret
 
-# fn _command_find(name_cstr) — the highest order wins
+# fn _core_command_find(name_cstr) — the highest order wins
 #   rbx name  r12 cursor  r13 end  r14 best record
-FN _command_find
+FN _core_command_find
     ENTER
     mov rbx, rdi
     REG_BOUNDS r12, r13, commands
@@ -89,7 +90,7 @@ FN _command_find
     jae 4f
     mov rdi, rbx
     mov rsi, qword ptr [r12]
-    call _str_cmp_eq
+    call _core_str_cmp_eq
     test rax, rax
     jz 3f
     test r14, r14
@@ -106,9 +107,9 @@ FN _command_find
     mov rax, qword ptr [r14 + 8]
 5:  LEAVE
 
-# table _driver_find(name_cstr)
+# table _core_driver_find(name_cstr)
 #   rbx name  r12 cursor  r13 end
-FN _driver_find
+FN _core_driver_find
     ENTER
     mov rbx, rdi
     REG_BOUNDS r12, r13, drivers
@@ -117,7 +118,7 @@ FN _driver_find
     jae 9f
     mov rdi, rbx
     mov rsi, qword ptr [r12]
-    call _str_cmp_eq
+    call _core_str_cmp_eq
     test rax, rax
     jnz 2f
     add r12, REG_ENTRY
@@ -125,13 +126,13 @@ FN _driver_find
 2:  mov rax, qword ptr [r12 + 8]
 9:  LEAVE
 
-# void _reg_sort(start, end, size, keyoff) — sort a registry's records in
+# void _core_reg_sort(start, end, size, keyoff) — sort a registry's records in
 # place by the signed quad at keyoff, stably (equal keys keep their address
 # order, i.e. declaration order within a file). Insertion sort: registries
 # are short. Only at boot (HOOK_BOOT), before any thread starts.
 #   r8 next record to insert  r9 its position  r10 the record before it
 #   r11 quad offset in the swap
-FN _reg_sort
+FN _core_reg_sort
     ENTER
     lea r8, [rdi + rdx]
 1:  cmp r8, rsi
@@ -157,3 +158,19 @@ FN _reg_sort
 5:  add r8, rdx
     jmp 1b
 9:  LEAVE
+
+# rec _core_arr_class — the ARRAY_CLASS record (registry.inc) of a flagged array
+# (ARR_FLAGS & ARRF_COLL), or 0. Custom leaf convention, so a caller keeps
+# its argument registers for a tail call through the record:
+#   in r11 = ARR*   out rax = record | 0   clobbers rax, r10, r11 only
+FN _core_arr_class
+    mov r11, qword ptr [r11 + ARR_FLAGS]
+    REG_BOUNDS rax, r10, arrclass
+1:  cmp rax, r10
+    jae 8f
+    test r11, qword ptr [rax + AC_FLAG]
+    jnz 9f
+    add rax, AC_SIZE
+    jmp 1b
+8:  xor eax, eax
+9:  ret

@@ -2,23 +2,23 @@
 #  The chunk pool (x86-64 port of Chunks.arm64.s; the design notes are there
 #  and in framework/View/ENGINE.md, "Memory"; layouts: mem.inc).
 #
-#    void        _mem_boot()                 config from the environment /
+#    void        _core_mem_boot()                 config from the environment /
 #                                            .env, reserve the region (once)
-#    (ptr, err)  _chunk_alloc(bytes)         rax, rdx: a run of
+#    (ptr, err)  _core_chunk_alloc(bytes)         rax, rdx: a run of
 #                                            round_up(bytes, 64 KiB) bytes;
 #                                            err MEM_E_LIMIT / MEM_E_OS
-#    void        _chunk_free(ptr, bytes)     (bytes as passed to _chunk_alloc)
-#    (v, ok, suffixed) _mem_parse_size(ptr, len)   rax, rdx, rcx
-#    (live, peak, limit, nmadvise, released, warm) _mem_stats()
+#    void        _core_chunk_free(ptr, bytes)     (bytes as passed to _core_chunk_alloc)
+#    (v, ok, suffixed) _core_mem_parse_size(ptr, len)   rax, rdx, rcx
+#    (live, peak, limit, nmadvise, released, warm) _core_mem_stats()
 #                                            rax, rdx, rcx, r8, r9, r10
-#    void        _mem_debug_line()
+#    void        _core_mem_debug_line()
 #
 #  Threads (phase T): every list and MP_LIVE/MP_PEAK change happens under
 #  MP_LOCK, a test-and-test-and-set spinlock on a 32-bit word (lock cmpxchg
 #  0 → 1 to acquire, a plain store of 0 to release: x86 stores have release
 #  order). 0 free / 1 held (2 = held with sleepers stays reserved). Phase T
 #  kept the spinlock (critical sections are a few list operations) but a
-#  waiter that spun 64 rounds gives its CPU away (_spin_pause: sched_yield),
+#  waiter that spun 64 rounds gives its CPU away (_core_spin_pause: sched_yield),
 #  so an owner preempted under oversubscription runs again. The
 #  lock is never held across a system call. Counters touched outside the
 #  lock (MP_NMADV, MP_RELEASED, MP_NMAP) use lock inc / lock add.
@@ -35,13 +35,13 @@
 
 SECTION_DATA
 .p2align 6
-.globl _mem_pool, _mem_limit, _mem_item_max, _mem_cache_size, _mem_debug, _mem_req_limit
-_mem_pool:       .space MP_SIZE
-_mem_debug:      .quad 0            # MEMORY_DEBUG set: _mem_debug_line prints
-_mem_limit:      .quad MEM_DEF_LIMIT
-_mem_item_max:   .quad MEM_DEF_ITEM
-_mem_req_limit:  .quad MEM_DEF_REQ      # MEMORY_REQUEST_LIMIT (per request: PHP's memory_limit)
-_mem_cache_size: .quad MEM_DEF_CACHE
+.globl _core_mem_pool, _core_mem_limit, _core_mem_item_max, _core_mem_cache_size, _core_mem_debug, _core_mem_req_limit
+_core_mem_pool:       .space MP_SIZE
+_core_mem_debug:      .quad 0            # MEMORY_DEBUG set: _core_mem_debug_line prints
+_core_mem_limit:      .quad MEM_DEF_LIMIT
+_core_mem_item_max:   .quad MEM_DEF_ITEM
+_core_mem_req_limit:  .quad MEM_DEF_REQ      # MEMORY_REQUEST_LIMIT (per request: PHP's memory_limit)
+_core_mem_cache_size: .quad MEM_DEF_CACHE
 ck_nodes:        .quad 0            # the node array
 ck_nnext:        .quad 0            # nodes handed out so far
 ck_nfree:        .quad 0            # recycled nodes (ND_NEXT chain)
@@ -65,7 +65,7 @@ ck_lock:
     je 1b
     dec ecx
     jnz 3b
-    call _spin_pause                # still held (its owner may be preempted):
+    call _core_spin_pause                # still held (its owner may be preempted):
     jmp 2b                          # give the CPU away (keeps every register)
 
 # void ck_unlock(word*) — clobbers nothing
@@ -110,13 +110,13 @@ nd_put:
 #  configuration
 # ---------------------------------------------------------------------------
 
-# (value, ok, suffixed) _mem_parse_size(ptr, len) → rax, rdx, rcx — leaf.
+# (value, ok, suffixed) _core_mem_parse_size(ptr, len) → rax, rdx, rcx — leaf.
 # Optional surrounding blanks, an optional '-', decimal digits, an optional
 # K / M / G (either case: ×1024, ×1024², ×1024³, as PHP's ini sizes). ok = 0
 # when malformed; suffixed = 1 when a suffix was given. Values saturate at
 # 2^62. Clobbers rsi, rdi, r8-r11.
 #   r9 end, r11 negative, r8 value, rsi digits, r10 suffixed
-FN _mem_parse_size
+FN _core_mem_parse_size
     lea r9, [rdi + rsi]             # end
 1:  cmp rdi, r9                     # leading blanks
     jae 90f
@@ -201,25 +201,25 @@ FN _mem_parse_size
 # (value, ok, suffixed) env_size(name_cstr) → rax, rdx, rcx
 env_size:
     sub rsp, 8
-    call _env
+    call _dotenv_env
     add rsp, 8
     test rax, rax
     jz 1f
     mov rdi, rax
     mov rsi, rdx
-    jmp _mem_parse_size
+    jmp _core_mem_parse_size
 1:  xor edx, edx
     xor ecx, ecx
     ret
 
-# void _mem_boot() — MEMORY_LIMIT, MEMORY_REQUEST_LIMIT, MEMORY_ITEM_MAX,
+# void _core_mem_boot() — MEMORY_LIMIT, MEMORY_REQUEST_LIMIT, MEMORY_ITEM_MAX,
 # DB_CACHE_SIZE,
-# MEMORY_DEBUG from the environment / .env (call after _env_load), then the
-# reservation. Runs once; _chunk_alloc calls it if nobody did.
+# MEMORY_DEBUG from the environment / .env (call after _dotenv_env_load), then the
+# reservation. Runs once; _core_chunk_alloc calls it if nobody did.
 #   rbx the pool, r12 the reservation size
-FN _mem_boot
+FN _core_mem_boot
     ENTER
-    LA rbx, _mem_pool
+    LA rbx, _core_mem_pool
     cmp qword ptr [rbx + MP_INIT], 0
     jne 99f
     mov qword ptr [rbx + MP_INIT], 1
@@ -235,7 +235,7 @@ FN _mem_boot
 1:  mov ecx, MEM_MIN_LIMIT
     cmp rax, rcx
     cmovl rax, rcx
-11: mov qword ptr [rip + _mem_limit], rax
+11: mov qword ptr [rip + _core_mem_limit], rax
     # MEMORY_REQUEST_LIMIT: one request's arena; -1 = unlimited; at least
     # MEM_MIN_LIMIT
 2:  LSTR rdi, "MEMORY_REQUEST_LIMIT"
@@ -249,7 +249,7 @@ FN _mem_boot
 12: mov ecx, MEM_MIN_LIMIT
     cmp rax, rcx
     cmovl rax, rcx
-13: mov qword ptr [rip + _mem_req_limit], rax
+13: mov qword ptr [rip + _core_mem_req_limit], rax
     # MEMORY_ITEM_MAX: bytes; -1 (or 0) = no cap beyond the limit
 22: LSTR rdi, "MEMORY_ITEM_MAX"
     call env_size
@@ -258,7 +258,7 @@ FN _mem_boot
     test rax, rax
     jg 21f
     movabs rax, MEM_UNLIMITED
-21: mov qword ptr [rip + _mem_item_max], rax
+21: mov qword ptr [rip + _core_mem_item_max], rax
     # DB_CACHE_SIZE: PRAGMA cache_size semantics (pages, or -KiB); with a
     # K/M/G suffix it is a byte budget: -(bytes / 1024)
 3:  LSTR rdi, "DB_CACHE_SIZE"
@@ -277,10 +277,10 @@ FN _mem_boot
     mov rcx, -0x80000000
     cmp rax, rcx
     cmovl rax, rcx
-    mov qword ptr [rip + _mem_cache_size], rax
+    mov qword ptr [rip + _core_mem_cache_size], rax
     # MEMORY_DEBUG: anything but empty / 0 / false
 4:  LSTR rdi, "MEMORY_DEBUG"
-    call _env
+    call _dotenv_env
     test rax, rax
     jz 41f
     test rdx, rdx
@@ -294,21 +294,21 @@ FN _mem_boot
     mov rdi, rax
     mov rsi, rdx
     LSTR rdx, "false"
-    call _slice_eq_cstr
+    call _core_slice_eq_cstr
     test rax, rax
     jnz 41f
-401: mov qword ptr [rip + _mem_debug], 1
+401: mov qword ptr [rip + _core_mem_debug], 1
     # the node array
 41: xor edi, edi
     mov esi, NODES_MAX * ND_SIZEOF
     mov edx, PROT_READ | PROT_WRITE
     mov ecx, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE
-    call _sys_mmap
+    call _platform_sys_mmap
     test rax, rax
     js 5f
     mov qword ptr [rip + ck_nodes], rax
     # the region: MEMORY_LIMIT of address space (≤ 64 GiB), halved on refusal
-5:  mov r12, qword ptr [rip + _mem_limit]
+5:  mov r12, qword ptr [rip + _core_mem_limit]
     movabs rcx, MEM_RESV_MAX
     cmp r12, rcx
     cmova r12, rcx
@@ -320,7 +320,7 @@ FN _mem_boot
     mov rsi, r12
     mov edx, PROT_READ | PROT_WRITE
     mov ecx, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE
-    call _sys_mmap
+    call _platform_sys_mmap
     test rax, rax
     jns 7f
     shr r12, 1
@@ -337,16 +337,16 @@ FN _mem_boot
 #  runs
 # ---------------------------------------------------------------------------
 
-# (ptr, err) _chunk_alloc(bytes) → rax, rdx
+# (ptr, err) _core_chunk_alloc(bytes) → rax, rdx
 #   rbx run size, r12 the pool, r13 live after, r14 list head address,
 #   r15 the list's byte counter (offset in the pool)
-FN _chunk_alloc
+FN _core_chunk_alloc
     ENTER
     mov rbx, rdi
-    LA r12, _mem_pool
+    LA r12, _core_mem_pool
     cmp qword ptr [r12 + MP_INIT], 0
     jne 1f
-    call _mem_boot
+    call _core_mem_boot
 1:  movabs rcx, MEM_UNLIMITED       # absurd sizes: over any limit
     cmp rbx, rcx
     jae 92f
@@ -359,7 +359,7 @@ FN _chunk_alloc
     call ck_lock
     mov r13, qword ptr [r12 + MP_LIVE]
     add r13, rbx                    # live after
-    cmp r13, qword ptr [rip + _mem_limit]
+    cmp r13, qword ptr [rip + _core_mem_limit]
     ja 91f
     # the warm list (LIFO), then the cold list (by address): first fit,
     # a larger run is split from its back
@@ -413,7 +413,7 @@ FN _chunk_alloc
     mov rsi, rbx
     mov edx, PROT_READ | PROT_WRITE
     mov ecx, MAP_PRIVATE | MAP_ANON
-    call _sys_mmap
+    call _platform_sys_mmap
     test rax, rax
     js 71f
     lock inc qword ptr [r12 + MP_NMAP]
@@ -442,11 +442,11 @@ FN _chunk_alloc
     mov edx, MEM_E_LIMIT
     LEAVE
 
-# void _chunk_free(ptr, bytes) — 0 is ignored
+# void _core_chunk_free(ptr, bytes) — 0 is ignored
 #   rbx ptr, r12 run size, r13 the pool, r14 link / warm bytes,
 #   r15 previous node (0 = head); under the lock (leaf calls only):
 #   rsi next node, r8 the merged node
-FN _chunk_free
+FN _core_chunk_free
     ENTER
     test rdi, rdi
     jz 99f
@@ -456,7 +456,7 @@ FN _chunk_free
     mov esi, 1
 1:  lea r12, [rsi + MEM_CHUNK_MASK]
     and r12, ~MEM_CHUNK_MASK        # r12 = run size
-    LA r13, _mem_pool
+    LA r13, _core_mem_pool
     mov rdi, r13
     call ck_lock
     sub qword ptr [r13 + MP_LIVE], r12
@@ -482,7 +482,7 @@ FN _chunk_free
     mov rdi, rbx
     mov rsi, r12
     mov edx, MADV_RELEASE
-    call _sys_madvise
+    call _platform_sys_madvise
     lock inc qword ptr [r13 + MP_NMADV]
     lock add qword ptr [r13 + MP_RELEASED], r12
     mov rdi, r13
@@ -534,74 +534,74 @@ FN _chunk_free
     call ck_unlock
 99: LEAVE
 
-# (live, peak, limit, nmadvise, released, warm) _mem_stats()
+# (live, peak, limit, nmadvise, released, warm) _core_mem_stats()
 #   → rax, rdx, rcx, r8, r9, r10 — leaf
-FN _mem_stats
-    lea r11, [rip + _mem_pool]
+FN _core_mem_stats
+    lea r11, [rip + _core_mem_pool]
     mov rax, qword ptr [r11 + MP_LIVE]
     mov rdx, qword ptr [r11 + MP_PEAK]
-    mov rcx, qword ptr [rip + _mem_limit]
+    mov rcx, qword ptr [rip + _core_mem_limit]
     mov r8, qword ptr [r11 + MP_NMADV]
     mov r9, qword ptr [r11 + MP_RELEASED]
     mov r10, qword ptr [r11 + MP_WARMB]
     ret
 
-# void _mem_debug_line() — with MEMORY_DEBUG set, one line on stderr:
+# void _core_mem_debug_line() — with MEMORY_DEBUG set, one line on stderr:
 # "memory: live=… peak=… arena=… heap=… warm=… madvise=… released=…"
 #   rbx the line (256 bytes at [rsp]), r12 the pool
-FN _mem_debug_line
-    cmp qword ptr [rip + _mem_debug], 0
+FN _core_mem_debug_line
+    cmp qword ptr [rip + _core_mem_debug], 0
     jne 1f
     ret
 1:  ENTER 256
     mov rbx, rsp
-    LA r12, _mem_pool
+    LA r12, _core_mem_pool
     mov rdi, rbx
     LSTR rsi, "memory: live="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr [r12 + MP_LIVE]
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " peak="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr [r12 + MP_PEAK]
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " arena="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr fs:[TC_ARENA + ARN_BYTES]   # this thread's arena
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " heap="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
-    mov rsi, qword ptr [rip + _heap_reserved]
-    call _buf_uint
+    mov rsi, qword ptr [rip + _core_heap_reserved]
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " warm="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr [r12 + MP_WARMB]
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " madvise="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr [r12 + MP_NMADV]
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " released="
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr [r12 + MP_RELEASED]
-    call _buf_uint
+    call _core_buf_uint
     mov byte ptr [rax], 10
     lea rdx, [rax + 1]
     sub rdx, rbx
     mov rsi, rbx
     mov edi, 2
-    call _write_all
+    call _core_write_all
     LEAVE

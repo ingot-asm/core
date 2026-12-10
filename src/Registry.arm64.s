@@ -5,18 +5,19 @@
 //  are ranked by their order key; equal keys fall back to the record's
 //  address — give each record of a kind its own order).
 //
-//    void _hooks_run(kind, arg)            every fn(arg) of kind, ascending order
-//    fn   _hook_find(kind)                 the fn of kind with the highest order, or 0
-//    fn   _command_find(name_cstr)         the command's fn (highest order), or 0
-//    tab  _driver_find(name_cstr)          the driver's table, or 0
-//    void _reg_sort(start, end, size, keyoff)  sort records by order, stably (boot)
+//    void _core_hooks_run(kind, arg)            every fn(arg) of kind, ascending order
+//    fn   _core_hook_find(kind)                 the fn of kind with the highest order, or 0
+//    fn   _core_command_find(name_cstr)         the command's fn (highest order), or 0
+//    tab  _core_driver_find(name_cstr)          the driver's table, or 0
+//    rec  _core_arr_class                       an array class's record (custom convention, below)
+//    void _core_reg_sort(start, end, size, keyoff)  sort records by order, stably (boot)
 // ============================================================================
 .include "ingot.inc"
 
-// void _hooks_run(kind, arg)
+// void _core_hooks_run(kind, arg)
 //   x19 kind  x20 arg  x21 last order  x22 last record  x23 cursor  x24 end
 //   x25 best record this pass
-FN _hooks_run
+FN _core_hooks_run
     ENTER
     mov x19, x0
     mov x20, x1
@@ -55,8 +56,8 @@ FN _hooks_run
     b 1b
 9:  LEAVE
 
-// fn _hook_find(kind) — the highest order wins
-FN _hook_find
+// fn _core_hook_find(kind) — the highest order wins
+FN _core_hook_find
     REG_BOUNDS x9, x10, hooks
     mov x11, #0                     // best record
 1:  cmp x9, x10
@@ -77,9 +78,9 @@ FN _hook_find
     ldr x0, [x11, #16]
 5:  ret
 
-// fn _command_find(name_cstr) — the highest order wins
+// fn _core_command_find(name_cstr) — the highest order wins
 //   x19 name  x20 cursor  x21 end  x22 best record
-FN _command_find
+FN _core_command_find
     ENTER
     mov x19, x0
     REG_BOUNDS x20, x21, commands
@@ -88,7 +89,7 @@ FN _command_find
     b.hs 4f
     ldr x1, [x20]
     mov x0, x19
-    bl _str_cmp_eq
+    bl _core_str_cmp_eq
     cbz x0, 3f
     cbz x22, 2f
     ldr x9, [x20, #16]
@@ -103,9 +104,9 @@ FN _command_find
     ldr x0, [x22, #8]
 5:  LEAVE
 
-// table _driver_find(name_cstr)
+// table _core_driver_find(name_cstr)
 //   x19 name  x20 cursor  x21 end
-FN _driver_find
+FN _core_driver_find
     ENTER
     mov x19, x0
     REG_BOUNDS x20, x21, drivers
@@ -114,20 +115,20 @@ FN _driver_find
     b.hs 9f
     ldr x1, [x20]
     mov x0, x19
-    bl _str_cmp_eq
+    bl _core_str_cmp_eq
     cbnz x0, 2f
     add x20, x20, #REG_ENTRY
     b 1b
 2:  ldr x0, [x20, #8]
 9:  LEAVE
 
-// void _reg_sort(start, end, size, keyoff) — sort a registry's records in
+// void _core_reg_sort(start, end, size, keyoff) — sort a registry's records in
 // place by the signed quad at keyoff, stably (equal keys keep their address
 // order, i.e. declaration order within a file). Insertion sort: registries
 // are short. Only at boot (HOOK_BOOT), before any thread starts.
 //   x4 next record to insert  x5 its position  x6 the record before it
 //   x11 quad offset in the swap
-FN _reg_sort
+FN _core_reg_sort
     add x4, x0, x2
 1:  cmp x4, x1
     b.hs 9f
@@ -151,4 +152,21 @@ FN _reg_sort
     b 2b
 5:  add x4, x4, x2
     b 1b
+9:  ret
+
+// rec _core_arr_class — the ARRAY_CLASS record (registry.inc) of a flagged array
+// (ARR_FLAGS & ARRF_COLL), or 0. Custom leaf convention, so a caller keeps
+// its argument registers for a tail call through the record:
+//   in x9 = ARR*   out x9 = record | 0   clobbers x9..x12 only (no frame)
+FN _core_arr_class
+    ldr x10, [x9, #ARR_FLAGS]
+    REG_BOUNDS x9, x11, arrclass
+1:  cmp x9, x11
+    b.hs 8f
+    ldr x12, [x9, #AC_FLAG]
+    tst x10, x12
+    b.ne 9f
+    add x9, x9, #AC_SIZE
+    b 1b
+8:  mov x9, #0
 9:  ret

@@ -6,13 +6,13 @@
 //  prepared statements. The heap takes its memory from the chunk pool
 //  (Chunks.<arch>.s), so it grows until MEMORY_LIMIT:
 //
-//    ptr  _heap_alloc(size)   16-byte aligned, zeroed; 0 when the pool
+//    ptr  _core_heap_alloc(size)   16-byte aligned, zeroed; 0 when the pool
 //                             refuses (MEMORY_LIMIT) or size is above
 //                             MEMORY_ITEM_MAX. Never a fatal error.
-//    void _heap_free(ptr)     0 is ignored; a pointer that is not a live block
+//    void _core_heap_free(ptr)     0 is ignored; a pointer that is not a live block
 //                             of this heap (double free, foreign) is ignored
-//                             and counted in _heap_bad_frees
-//    (live_bytes, reserved_bytes, live_blocks) _heap_stats()
+//                             and counted in _core_heap_bad_frees
+//    (live_bytes, reserved_bytes, live_blocks) _core_heap_stats()
 //
 //  Layout: every block is a 16-byte header [cap, tag] followed by `cap`
 //  payload bytes (cap is a multiple of 16, so payloads stay 16-aligned). The
@@ -23,7 +23,7 @@
 //      first payload quad. Small blocks are carved from 1 MiB heap runs with
 //      a bump pointer and are never split, merged or returned to the pool.
 //    - large: size > 64 KiB gets a chunk run of its own (round_up(size + 16,
-//      64 KiB)); _heap_free returns the run to the pool at once.
+//      64 KiB)); _core_heap_free returns the run to the pool at once.
 //
 //  Threads: the class lists, the bump pointer and the counters are guarded by
 //  _heap_lock (the same spinlock protocol as the chunk pool, see Chunks).
@@ -51,14 +51,14 @@ BSS _heap_bins, (HEAP_CLASSES*8), 3
 
 SECTION_DATA
 .p2align 3
-.globl _heap_live, _heap_count, _heap_bad_frees, _heap_reserved
+.globl _core_heap_live, _core_heap_count, _core_heap_bad_frees, _core_heap_reserved
 _heap_lock:      .quad 0            // u32 lock word (+ padding)
 _heap_cur:       .quad 0            // bump pointer in the current small run
 _heap_cend:      .quad 0            // its end
-_heap_live:      .quad 0            // payload bytes in live blocks
-_heap_count:     .quad 0            // live blocks
-_heap_bad_frees: .quad 0
-_heap_reserved:  .quad 0            // bytes of chunk runs the heap holds
+_core_heap_live:      .quad 0            // payload bytes in live blocks
+_core_heap_count:     .quad 0            // live blocks
+_core_heap_bad_frees: .quad 0
+_core_heap_reserved:  .quad 0            // bytes of chunk runs the heap holds
 
 SECTION_TEXT
 .p2align 4
@@ -80,7 +80,7 @@ hp_lock:
     subs x10, x10, #1
     b.ne 3b
     stp x29, x30, [sp, #-16]!       // still held: give the CPU away
-    bl _spin_pause
+    bl _core_spin_pause
     ldp x29, x30, [sp], #16
     b 2b
 
@@ -89,8 +89,8 @@ hp_unlock:
     stlr wzr, [x11]
     ret
 
-// ptr _heap_alloc(size)
-FN _heap_alloc
+// ptr _core_heap_alloc(size)
+FN _core_heap_alloc
     ENTER
     cmp x0, #1
     csinc x0, x0, xzr, hs           // size 0 → 1
@@ -121,16 +121,16 @@ FN _heap_alloc
     cmp x21, x11
     b.ls 3f
     mov x0, #HEAP_RUN               // a new run (the old one's tail is left)
-    bl _chunk_alloc
+    bl _core_chunk_alloc
     cbz x0, Lh_fail_locked
     mov x9, x0
     mov x10, #HEAP_RUN
     add x10, x9, x10
     STG x10, _heap_cend, x11
-    LDG x11, _heap_reserved
+    LDG x11, _core_heap_reserved
     mov x12, #HEAP_RUN
     add x11, x11, x12
-    STG x11, _heap_reserved, x12
+    STG x11, _core_heap_reserved, x12
 3:  add x10, x9, x21
     STG x10, _heap_cur, x11
     mov x0, x9
@@ -139,11 +139,11 @@ FN _heap_alloc
 Lh_take:
     HTAG x9, HP_USED
     stp x20, x9, [x0]
-    LA x9, _heap_live
+    LA x9, _core_heap_live
     ldr x10, [x9]
     add x10, x10, x20
     str x10, [x9]
-    LA x9, _heap_count
+    LA x9, _core_heap_count
     ldr x10, [x9]
     add x10, x10, #1
     str x10, [x9]
@@ -163,7 +163,7 @@ Lh_fail_locked:
 
     // a run of its own
 Lh_large:
-    LDG x9, _mem_item_max
+    LDG x9, _core_mem_item_max
     cmp x0, x9
     b.hi Lh_fail
     add x0, x0, #16
@@ -171,22 +171,22 @@ Lh_large:
     add x20, x0, x9
     and x20, x20, #~MEM_CHUNK_MASK  // run size
     mov x0, x20
-    bl _chunk_alloc
+    bl _core_chunk_alloc
     cbz x0, Lh_fail
     mov x21, x0
     sub x22, x20, #16               // cap
     HTAG x9, HP_LARGE
     stp x22, x9, [x21]
     bl hp_lock
-    LA x9, _heap_live
+    LA x9, _core_heap_live
     ldr x10, [x9]
     add x10, x10, x22
     str x10, [x9]
-    LA x9, _heap_count
+    LA x9, _core_heap_count
     ldr x10, [x9]
     add x10, x10, #1
     str x10, [x9]
-    LA x9, _heap_reserved
+    LA x9, _core_heap_reserved
     ldr x10, [x9]
     add x10, x10, x20
     str x10, [x9]
@@ -202,8 +202,8 @@ Lh_fail:
     mov x0, #0
     LEAVE
 
-// void _heap_free(ptr)
-FN _heap_free
+// void _core_heap_free(ptr)
+FN _core_heap_free
     cbz x0, 99f
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -235,11 +235,11 @@ FN _heap_free
     b.ne 7f
     HTAG x9, HP_FREE
     str x9, [x19, #8]
-    LA x9, _heap_live
+    LA x9, _core_heap_live
     ldr x10, [x9]
     sub x10, x10, x20
     str x10, [x9]
-    LA x9, _heap_count
+    LA x9, _core_heap_count
     ldr x10, [x9]
     sub x10, x10, #1
     str x10, [x9]
@@ -262,15 +262,15 @@ FN _heap_free
     cmp x2, x9
     b.ne 7f
     str xzr, [x19, #8]
-    LA x9, _heap_live
+    LA x9, _core_heap_live
     ldr x10, [x9]
     sub x10, x10, x20
     str x10, [x9]
-    LA x9, _heap_count
+    LA x9, _core_heap_count
     ldr x10, [x9]
     sub x10, x10, #1
     str x10, [x9]
-    LA x9, _heap_reserved
+    LA x9, _core_heap_reserved
     ldr x10, [x9]
     sub x10, x10, x20
     sub x10, x10, #16
@@ -278,11 +278,11 @@ FN _heap_free
     bl hp_unlock
     mov x0, x19
     add x1, x20, #16
-    bl _chunk_free
+    bl _core_chunk_free
     b 9f
 7:  bl hp_unlock
 8:  bl hp_lock
-    LA x9, _heap_bad_frees
+    LA x9, _core_heap_bad_frees
     ldr x10, [x9]
     add x10, x10, #1
     str x10, [x9]
@@ -291,9 +291,9 @@ FN _heap_free
     ldp x29, x30, [sp], #32
 99: ret
 
-// (live_bytes, reserved_bytes, live_blocks) _heap_stats()
-FN _heap_stats
-    LDG x0, _heap_live
-    LDG x1, _heap_reserved
-    LDG x2, _heap_count
+// (live_bytes, reserved_bytes, live_blocks) _core_heap_stats()
+FN _core_heap_stats
+    LDG x0, _core_heap_live
+    LDG x1, _core_heap_reserved
+    LDG x2, _core_heap_count
     ret

@@ -19,8 +19,8 @@
 SECTION_CONST
 jd_longmin: .ascii "9223372036854775808"
 
-# (t,a,b) _json_decode(ptr, len, assoc)
-FN _json_decode
+# (t,a,b) _core_json_decode(ptr, len, assoc)
+FN _core_json_decode
     ENTER
     TLA rbx, T_jd_st
     mov qword ptr [rbx + JD_POS], rdi
@@ -147,7 +147,7 @@ _jd_value:
     inc r13
     mov qword ptr [r12 + JD_POS], r13
     mov edi, 4
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz 90f
     mov r15, rax
@@ -166,7 +166,7 @@ _jd_value:
     mov qword ptr [rsp + 24], rdx
     mov qword ptr [rsp + 32], rcx
     mov rdi, r15
-    call _arr_push
+    call _core_arr_push
     test rax, rax
     jz 90f
     mov rdx, qword ptr [rsp + 16]
@@ -199,7 +199,7 @@ _jd_value:
     inc r13
     mov qword ptr [r12 + JD_POS], r13
     mov edi, 4
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz 90f
     mov r15, rax
@@ -245,7 +245,7 @@ _jd_value:
     mov esi, V_STR
     mov rdx, qword ptr [rsp]
     mov rcx, qword ptr [rsp + 8]
-    call _arr_slot
+    call _core_arr_slot
     test rax, rax
     jz 90f
     mov rdx, qword ptr [rsp + 16]
@@ -356,7 +356,7 @@ _jd_value:
 57: mov rdi, rbx
     mov rsi, r13
     sub rsi, rbx
-    call _flt_strtod
+    call _math_flt_strtod
     mov rdx, rax
     mov eax, V_FLOAT
     jmp 99f
@@ -430,7 +430,7 @@ _jd_string:
 10: mov rdi, r14
     sub rdi, r12
     inc rdi
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 90f
     mov qword ptr [rsp], rax        # start
@@ -591,7 +591,7 @@ _jd_hex4:
 
 # json_decode(json, associative = null, depth, flags) — depth and flags are
 # ignored
-FN _fn_json_decode
+FN _core_fn_json_decode
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -600,7 +600,7 @@ FN _fn_json_decode
     mov rdi, qword ptr [rbx]
     mov rsi, qword ptr [rbx + 8]
     mov rdx, qword ptr [rbx + 16]
-    call _val_to_str
+    call _core_val_to_str
     mov r13, rax
     mov r14, rdx
     xor r15d, r15d
@@ -609,12 +609,12 @@ FN _fn_json_decode
     mov rdi, qword ptr [rbx + 24]
     mov rsi, qword ptr [rbx + 32]
     mov rdx, qword ptr [rbx + 40]
-    call _val_truthy
+    call _core_val_truthy
     mov r15, rax
 1:  mov rdi, r13
     mov rsi, r14
     mov rdx, r15
-    call _json_decode
+    call _core_json_decode
     LEAVE
 8:  mov eax, V_NULL
     xor edx, edx

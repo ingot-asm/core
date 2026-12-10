@@ -7,21 +7,21 @@
 
 //  The request arena: bump allocation over a chain of chunk-pool blocks.
 //
-//    ptr  _arena_alloc(size)    16-byte aligned, NOT zeroed. Fast path: one
+//    ptr  _core_arena_alloc(size)    16-byte aligned, NOT zeroed. Fast path: one
 //                               compare against the current block's end.
 //                               A size above MEMORY_ITEM_MAX, or a block the
 //                               pool refuses (MEMORY_LIMIT), or a new block
 //                               past MEMORY_REQUEST_LIMIT (this request's
 //                               arena), fails: under a
-//                               _mem_catch that is PHP's fatal "Allowed
+//                               _core_mem_catch that is PHP's fatal "Allowed
 //                               memory size ..." (a longjmp to the catch);
-//                               otherwise (or inside _mem_nothrow_begin/end)
+//                               otherwise (or inside _core_mem_nothrow_begin/end)
 //                               0 is returned and ARN_ERR says why.
-//    void _arena_reset()        everything allocated since the last reset is
+//    void _core_arena_reset()        everything allocated since the last reset is
 //                               gone; the first block (ARENA_KEEP, 1 MiB)
 //                               stays, the others go back to the pool
-//    (ptr, len) _arena_dup(ptr, len)
-//    err  _arena_error()        MEM_E_* of the last failure
+//    (ptr, len) _core_arena_dup(ptr, len)
+//    err  _core_arena_error()        MEM_E_* of the last failure
 //
 //  Blocks are ARENA_BLOCK (1 MiB) runs; an allocation above ARENA_BIG
 //  (256 KiB) gets a run of its own, leaving the current block in use. The
@@ -30,30 +30,30 @@
 //  no code depends on consecutive allocations being adjacent.
 //
 //  Fatal errors:
-//    0/1  _mem_catch(buf)       setjmp-like: 0 now, 1 when a fatal memory
+//    0/1  _core_mem_catch(buf)       setjmp-like: 0 now, 1 when a fatal memory
 //                               error unwound to here (buf: MEMJMP_SIZE bytes
 //                               in the caller's frame; one shot — call again
 //                               to re-arm). Registers x19-x30, sp, d8-d15
 //                               are as they were at the call.
-//    void _mem_uncatch()
-//    void _mem_nothrow_begin() / _mem_nothrow_end()  nestable: failures
+//    void _core_mem_uncatch()
+//    void _core_mem_nothrow_begin() / _core_mem_nothrow_end()  nestable: failures
 //                               return 0 even under a catch (the SQL engine
 //                               reports SQLITE_NOMEM / TOOBIG itself)
-//    noreturn-or-0 _mem_fail(size, reason)   what _arena_alloc does on
+//    noreturn-or-0 _core_mem_fail(size, reason)   what _core_arena_alloc does on
 //                               failure, for other allocators (response body)
-//    (ptr, len) _mem_fatal_message()   "Allowed memory size of <limit> bytes
+//    (ptr, len) _core_mem_fatal_message()   "Allowed memory size of <limit> bytes
 //                               exhausted (tried to allocate <n> bytes)"
 //
 //  Threads: the arena is per thread — it lives in the thread's context at
 //  TC_ARENA (thread.inc), as do the fatal message buffers; only
-//  _chunk_alloc / _chunk_free are shared.
+//  _core_chunk_alloc / _core_chunk_free are shared.
 .macro ARENA_CTX reg
     TCTX \reg
     add \reg, \reg, #TC_ARENA
 .endm
 
-// void _arena_reset()
-FN _arena_reset
+// void _core_arena_reset()
+FN _core_arena_reset
     ARENA_CTX x9
     ldr x10, [x9, #ARN_FIRST]
     cbz x10, 9f
@@ -79,7 +79,7 @@ ar_reset_slow:
     ldr x9, [x19, #ARN_BYTES]
     sub x9, x9, x1
     str x9, [x19, #ARN_BYTES]
-    bl _chunk_free
+    bl _core_chunk_free
     b 1b
 2:  str xzr, [x19, #ARN_EBYTES]     // the engine's blocks went too
     add x12, x20, #ARENA_HDR
@@ -89,24 +89,24 @@ ar_reset_slow:
     str x20, [x19, #ARN_CUR]
     LEAVE
 
-// void _arena_release() — every block back to the pool, the first included
+// void _core_arena_release() — every block back to the pool, the first included
 // (a worker thread that exits, phase T)
-FN _arena_release
+FN _core_arena_release
     ENTER
-    bl _arena_reset
+    bl _core_arena_reset
     ARENA_CTX x19
     ldr x0, [x19, #ARN_FIRST]
     cbz x0, 9f
     ldr x1, [x0, #8]
-    bl _chunk_free
+    bl _core_chunk_free
     stp xzr, xzr, [x19, #ARN_PTR]
     stp xzr, xzr, [x19, #ARN_CUR]
     str xzr, [x19, #ARN_BYTES]
     str xzr, [x19, #ARN_EBYTES]
 9:  LEAVE
 
-// ptr _arena_alloc(size)
-FN _arena_alloc
+// ptr _core_arena_alloc(size)
+FN _core_arena_alloc
     adds x0, x0, #15
     b.cs 1f
     and x0, x0, #0xfffffffffffffff0
@@ -128,7 +128,7 @@ ar_slow:
     ldr x9, [x20, #ARN_FIRST]
     cbnz x9, 2f
     mov x0, #ARENA_KEEP             // the first block
-    bl _chunk_alloc
+    bl _core_chunk_alloc
     cbz x0, 80f
     mov x9, #ARENA_KEEP
     stp xzr, x9, [x0]
@@ -146,7 +146,7 @@ ar_slow:
     str x12, [x20, #ARN_PTR]
     mov x0, x10
     LEAVE
-3:  LDG x9, _mem_item_max
+3:  LDG x9, _core_mem_item_max
     cmp x19, x9
     b.hi 81f
     add x21, x19, #ARENA_HDR        // a new block: own run or ARENA_BLOCK
@@ -164,11 +164,11 @@ ar_slow:
     sub x9, x9, x10
     adds x9, x9, x22
     b.cs 83f
-    LDG x10, _mem_req_limit
+    LDG x10, _core_mem_req_limit
     cmp x9, x10
     b.hi 83f
 5:  mov x0, x22
-    bl _chunk_alloc
+    bl _core_chunk_alloc
     cbz x0, 80f
     ldr x9, [x20, #ARN_ENGINE]      // an engine block
     cbz x9, 6f
@@ -200,15 +200,15 @@ ar_slow:
 83: mov x1, #MEM_E_REQ
 82: str x1, [x20, #ARN_ERR]
     mov x0, x19
-    bl _mem_fail
+    bl _core_mem_fail
     LEAVE
 
-// 0 _mem_fail(size, reason) — a failed allocation of `size` bytes: under a
-// _mem_catch (and outside nothrow) PHP's fatal error, else 0
-FN _mem_fail
+// 0 _core_mem_fail(size, reason) — a failed allocation of `size` bytes: under a
+// _core_mem_catch (and outside nothrow) PHP's fatal error, else 0
+FN _core_mem_fail
     ARENA_CTX x9
     str x1, [x9, #ARN_ERR]
-    str xzr, [x9, #ARN_ENGINE]      // _sql_alloc's flag: it may not return
+    str xzr, [x9, #ARN_ENGINE]      // _sqlite_alloc's flag: it may not return
     ldr x10, [x9, #ARN_JMP]
     cbz x10, 9f
     ldr x11, [x9, #ARN_NOTHROW]
@@ -235,15 +235,15 @@ FN _mem_fail
 9:  mov x0, #0
     ret
 
-// cap _mem_grow(cap, need) — leaf: the capacity a growing buffer should
+// cap _core_mem_grow(cap, need) — leaf: the capacity a growing buffer should
 // move to: max(2 cap, need), but not past MEMORY_ITEM_MAX - 64 while need
 // fits under that (doubling must not fail where the exact size would not;
 // the 64 bytes leave room for a caller's NUL / header)
-FN _mem_grow
+FN _core_mem_grow
     lsl x9, x0, #1
     cmp x9, x1
     csel x9, x1, x9, lo
-    LDG x10, _mem_item_max
+    LDG x10, _core_mem_item_max
     sub x10, x10, #64
     cmp x9, x10
     b.ls 1f
@@ -252,14 +252,14 @@ FN _mem_grow
 1:  mov x0, x9
     ret
 
-// err _arena_error()
-FN _arena_error
+// err _core_arena_error()
+FN _core_arena_error
     ARENA_CTX x9
     ldr x0, [x9, #ARN_ERR]
     ret
 
-// 0 _mem_catch(buf) / 1 when a fatal error unwinds to it
-FN _mem_catch
+// 0 _core_mem_catch(buf) / 1 when a fatal error unwinds to it
+FN _core_mem_catch
     stp x19, x20, [x0]
     stp x21, x22, [x0, #16]
     stp x23, x24, [x0, #32]
@@ -277,7 +277,7 @@ FN _mem_catch
     mov x0, #0
     ret
 
-// noreturn mem_longjmp(buf) — _mem_catch returns 1
+// noreturn mem_longjmp(buf) — _core_mem_catch returns 1
 mem_longjmp:
     ldp x19, x20, [x0]
     ldp x21, x22, [x0, #16]
@@ -294,21 +294,21 @@ mem_longjmp:
     mov x0, #1
     ret
 
-// void _mem_uncatch()
-FN _mem_uncatch
+// void _core_mem_uncatch()
+FN _core_mem_uncatch
     ARENA_CTX x9
     str xzr, [x9, #ARN_JMP]
     ret
 
-// void _mem_nothrow_begin() / _mem_nothrow_end()
-FN _mem_nothrow_begin
+// void _core_mem_nothrow_begin() / _core_mem_nothrow_end()
+FN _core_mem_nothrow_begin
     ARENA_CTX x9
     ldr x10, [x9, #ARN_NOTHROW]
     add x10, x10, #1
     str x10, [x9, #ARN_NOTHROW]
     ret
 
-FN _mem_nothrow_end
+FN _core_mem_nothrow_end
     ARENA_CTX x9
     ldr x10, [x9, #ARN_NOTHROW]
     cbz x10, 1f
@@ -316,76 +316,76 @@ FN _mem_nothrow_end
     str x10, [x9, #ARN_NOTHROW]
 1:  ret
 
-// (ptr, len) _mem_fatal_message() — PHP's text for the last fatal
-FN _mem_fatal_message
+// (ptr, len) _core_mem_fatal_message() — PHP's text for the last fatal
+FN _core_mem_fatal_message
     ENTER
     TLA x19, Tl_fatal_msg
     mov x0, x19
     LSTR x1, "Allowed memory size of "
-    bl _buf_cstr
+    bl _core_buf_cstr
     mov x20, x0
-    LDG x0, _mem_limit              // the limit that was hit: the request's
+    LDG x0, _core_mem_limit              // the limit that was hit: the request's
     ARENA_CTX x9                    // (MEM_E_REQ) or the process's
     ldr x9, [x9, #ARN_ERR]
     cmp x9, #MEM_E_REQ
     b.ne 1f
-    LDG x0, _mem_req_limit
+    LDG x0, _core_mem_req_limit
 1:  mov x1, x20
-    bl _uint_to_str
+    bl _core_uint_to_str
     add x0, x20, x0
     LSTR x1, " bytes exhausted (tried to allocate "
-    bl _buf_cstr
+    bl _core_buf_cstr
     mov x20, x0
     TLDG x0, Tl_fatal_tried
     mov x1, x20
-    bl _uint_to_str
+    bl _core_uint_to_str
     add x0, x20, x0
     LSTR x1, " bytes)"
-    bl _buf_cstr
+    bl _core_buf_cstr
     strb wzr, [x0]
     sub x1, x0, x19
     mov x0, x19
     LEAVE
 
-// void _mem_fatal_log() — "PHP Fatal error:  <message>" on stderr, as PHP
+// void _core_mem_fatal_log() — "PHP Fatal error:  <message>" on stderr, as PHP
 // logs it
-FN _mem_fatal_log
+FN _core_mem_fatal_log
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    LA x0, _log_mutex               // the three writes stay one line (threads)
-    bl _mutex_lock
+    LA x0, _core_log_mutex               // the three writes stay one line (threads)
+    bl _core_mutex_lock
     mov x0, #2
     LSTR x1, "PHP Fatal error:  "
     mov x2, #18
-    bl _write_all
-    bl _mem_fatal_message
+    bl _core_write_all
+    bl _core_mem_fatal_message
     mov x2, x1
     mov x1, x0
     mov x0, #2
-    bl _write_all
+    bl _core_write_all
     mov x0, #2
     LSTR x1, "\n"
     mov x2, #1
-    bl _write_all
-    LA x0, _log_mutex
-    bl _mutex_unlock
+    bl _core_write_all
+    LA x0, _core_log_mutex
+    bl _core_mutex_unlock
     ldp x29, x30, [sp], #16
     ret
 
-// (ptr, len) _arena_dup(ptr, len) — copy a slice into the arena, NUL-terminated
-FN _arena_dup
+// (ptr, len) _core_arena_dup(ptr, len) — copy a slice into the arena, NUL-terminated
+FN _core_arena_dup
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
     mov x20, x1
     add x0, x1, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 1f
     mov x1, x19
     mov x2, x20
     mov x19, x0
-    bl _mem_copy
+    bl _core_mem_copy
     strb wzr, [x0]
     mov x0, x19
     mov x1, x20
@@ -393,15 +393,15 @@ FN _arena_dup
     ldp x29, x30, [sp], #32
     ret
 
-// (ptr, len) _fd_read_heap(fd) — everything up to EOF into a persistent-
+// (ptr, len) _core_fd_read_heap(fd) — everything up to EOF into a persistent-
 // heap buffer (NUL-terminated, grown by doubling); ptr 0 on failure. Free
-// it with _heap_free.
-FN _fd_read_heap
+// it with _core_heap_free.
+FN _core_fd_read_heap
     ENTER
     mov x19, x0
     mov x22, #0x10000               // capacity
     mov x0, x22
-    bl _heap_alloc
+    bl _core_heap_alloc
     cbz x0, 9f
     mov x20, x0
     mov x21, #0                     // length
@@ -410,14 +410,14 @@ FN _fd_read_heap
     cbnz x2, 2f
     lsl x23, x22, #1                // full: double
     mov x0, x23
-    bl _heap_alloc
+    bl _core_heap_alloc
     cbz x0, 8f
     mov x24, x0
     mov x1, x20
     mov x2, x21
-    bl _mem_copy
+    bl _core_mem_copy
     mov x0, x20
-    bl _heap_free
+    bl _core_heap_free
     mov x20, x24
     mov x22, x23
     b 1b
@@ -434,21 +434,21 @@ FN _fd_read_heap
     mov x1, x21
     LEAVE
 8:  mov x0, x20
-    bl _heap_free
+    bl _core_heap_free
 9:  mov x0, #0
     mov x1, #0
     LEAVE
 
-// (ptr, len) _file_read_heap(path_cstr) — a whole file into the persistent
+// (ptr, len) _core_file_read_heap(path_cstr) — a whole file into the persistent
 // heap (for data that must outlive arena resets); ptr 0 on failure
-FN _file_read_heap
+FN _core_file_read_heap
     ENTER
     mov x1, #0                      // O_RDONLY
     bl _open
     sxtw x19, w0
     tbnz x19, #63, 9f
     mov x0, x19
-    bl _fd_read_heap
+    bl _core_fd_read_heap
     mov x20, x0
     mov x21, x1
     mov x0, x19
@@ -460,8 +460,8 @@ FN _file_read_heap
     mov x1, #0
     LEAVE
 
-// (ptr, len) _file_read(path_cstr) — whole file into the arena, ptr=0 on failure
-FN _file_read
+// (ptr, len) _core_file_read(path_cstr) — whole file into the arena, ptr=0 on failure
+FN _core_file_read
     ENTER
     mov x1, #0                      // O_RDONLY
     bl _open
@@ -478,7 +478,7 @@ FN _file_read
     mov x2, #0                      // SEEK_SET
     bl _lseek
     add x0, x20, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 7f
     mov x21, x0
     mov x22, #0
@@ -505,8 +505,8 @@ FN _file_read
     mov x1, #0
     LEAVE
 
-// bool _file_exists(path_cstr)
-FN _file_exists
+// bool _core_file_exists(path_cstr)
+FN _core_file_exists
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x1, #0                      // F_OK
@@ -516,8 +516,8 @@ FN _file_exists
     ldp x29, x30, [sp], #16
     ret
 
-// void _write_all(fd, ptr, len)
-FN _write_all
+// void _core_write_all(fd, ptr, len)
+FN _core_write_all
     ENTER
     mov x19, x0
     mov x20, x1
@@ -534,64 +534,64 @@ FN _write_all
     b 1b
 2:  LEAVE
 
-// void _print(ptr, len) / _print_cstr(cstr) — to stdout
-FN _print
+// void _core_print(ptr, len) / _core_print_cstr(cstr) — to stdout
+FN _core_print
     mov x2, x1
     mov x1, x0
     mov x0, #1
-    b _write_all
+    b _core_write_all
 
-FN _print_cstr
+FN _core_print_cstr
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x19
-    bl _print
+    bl _core_print
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
-// void _eprint_cstr(cstr) — to stderr
-FN _eprint_cstr
+// void _core_eprint_cstr(cstr) — to stderr
+FN _core_eprint_cstr
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
-    bl _str_len
+    bl _core_str_len
     mov x2, x0
     mov x1, x19
     mov x0, #2
-    bl _write_all
+    bl _core_write_all
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
-// void _print_uint(n)
-FN _print_uint
+// void _core_print_uint(n)
+FN _core_print_uint
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     add x1, sp, #16
-    bl _uint_to_str
+    bl _core_uint_to_str
     mov x1, x0
     add x0, sp, #16
-    bl _print
+    bl _core_print
     ldp x29, x30, [sp], #48
     ret
 
 // The request-log / stdout line lock: one log line at a time across threads
-// (Foundation/Kernel's request log and _print's multi-part writes; moved here
+// (Foundation/Kernel's request log and _core_print's multi-part writes; moved here
 // from Foundation/Threads in phase R — Support owns its own lock).
 SECTION_DATA
     .p2align 3
-    .globl _log_mutex
-_log_mutex: .quad 0
+    .globl _core_log_mutex
+_core_log_mutex: .quad 0
 
-// void _cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
+// void _core_cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
 // (the view layer's and the translator's diagnostics; from View/Components)
-FN _cm_report
+FN _core_cm_report
     ENTER
     mov x19, x0
     mov x20, x1
@@ -599,23 +599,23 @@ FN _cm_report
     mov x0, #2
     LSTR x1, "Blade: "
     mov x2, #7
-    bl _write_all
+    bl _core_write_all
     mov x0, x19
-    bl _str_len
+    bl _core_str_len
     mov x2, x0
     mov x1, x19
     mov x0, #2
-    bl _write_all
+    bl _core_write_all
     mov x0, #2
     LSTR x1, " ["
     mov x2, #2
-    bl _write_all
+    bl _core_write_all
     mov x0, #2
     mov x1, x20
     mov x2, x21
-    bl _write_all
+    bl _core_write_all
     mov x0, #2
     LSTR x1, "].\n"
     mov x2, #3
-    bl _write_all
+    bl _core_write_all
     LEAVE

@@ -19,8 +19,8 @@
 SECTION_CONST
 jd_longmin: .ascii "9223372036854775808"
 
-// (t,a,b) _json_decode(ptr, len, assoc)
-FN _json_decode
+// (t,a,b) _core_json_decode(ptr, len, assoc)
+FN _core_json_decode
     ENTER
     TLA x19, T_jd_st
     add x1, x0, x1
@@ -148,7 +148,7 @@ _jd_value:
     add x21, x21, #1
     str x21, [x20, #JD_POS]
     mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, 90f
     mov x24, x0
     bl _jd_ws
@@ -166,7 +166,7 @@ _jd_value:
     mov x26, x1
     mov x27, x2
     mov x0, x24
-    bl _arr_push
+    bl _core_arr_push
     stp x25, x26, [x0]
     str x27, [x0, #16]
     bl _jd_ws
@@ -192,7 +192,7 @@ _jd_value:
     add x21, x21, #1
     str x21, [x20, #JD_POS]
     mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, 90f
     mov x24, x0
     ldr x9, [x20, #JD_ASSOC]
@@ -238,7 +238,7 @@ _jd_value:
     mov x1, #V_STR
     mov x2, x25
     mov x3, x26
-    bl _arr_slot
+    bl _core_arr_slot
     stp x23, x28, [x0]
     str x27, [x0, #16]
     bl _jd_ws
@@ -333,7 +333,7 @@ _jd_value:
     b 99f
 57: mov x0, x23
     sub x1, x21, x23
-    bl _flt_strtod
+    bl _math_flt_strtod
     mov x1, x0
     mov x0, #V_FLOAT
     b 99f
@@ -407,7 +407,7 @@ _jd_string:
     // decode escapes into a buffer no longer than the source
 10: sub x0, x22, x20
     add x0, x0, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 90f
     mov x24, x0                     // start
     mov x25, x0                     // out
@@ -551,14 +551,14 @@ _jd_hex4:
 
 // json_decode(json, associative = null, depth, flags) — depth and flags are
 // ignored
-FN _fn_json_decode
+FN _core_fn_json_decode
     ENTER
     mov x19, x0
     mov x20, x1
     cbz x20, 8f
     ldp x0, x1, [x19]
     ldr x2, [x19, #16]
-    bl _val_to_str
+    bl _core_val_to_str
     mov x21, x0
     mov x22, x1
     mov x23, #0
@@ -566,12 +566,12 @@ FN _fn_json_decode
     b.lo 1f
     ldp x0, x1, [x19, #24]
     ldr x2, [x19, #40]
-    bl _val_truthy
+    bl _core_val_truthy
     mov x23, x0
 1:  mov x0, x21
     mov x1, x22
     mov x2, x23
-    bl _json_decode
+    bl _core_json_decode
     LEAVE
 8:  mov x0, #V_NULL
     mov x1, #0

@@ -63,10 +63,10 @@ d_ieq:
 # ---------------------------------------------------------------------------
 #  helpers
 # ---------------------------------------------------------------------------
-# void _helpers_boot(arg) — HOOK_BOOT
+# void _core_helpers_boot(arg) — HOOK_BOOT
 #   rbx cursor  r12 end  r13 table  r14 slot index  r15 name length
 #   [rsp] slot record
-FN _helpers_boot
+FN _core_helpers_boot
     ENTER 16
     REG_BOUNDS rbx, r12, helpers
     mov rax, r12
@@ -80,7 +80,7 @@ FN _helpers_boot
 1:  cmp rbx, r12
     jae 7f
     mov rdi, qword ptr [rbx]
-    call _str_len
+    call _core_str_len
     mov r15, rax
     mov rdi, qword ptr [rbx]
     mov rsi, r15
@@ -110,8 +110,8 @@ FN _helpers_boot
 7:  mov qword ptr [rip + d_hlp_ready], 1
 8:  LEAVE
 
-# rec _helper_find(name_ptr, name_len) — the helpers record, or 0
-FN _helper_find
+# rec _core_helper_find(name_ptr, name_len) — the helpers record, or 0
+FN _core_helper_find
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -158,16 +158,16 @@ FN _helper_find
 8:  xor eax, eax
     LEAVE
 
-# (t,a,b) _call_function(name_ptr, name_len, argv, argc)
+# (t,a,b) _core_call_function(name_ptr, name_len, argv, argc)
 #   rbx name  r12 len  r13 argv  r14 argc  r15 prefix length
 #   [rsp] cursor  [rsp+8] end  [rsp+16] best record
-FN _call_function
+FN _core_call_function
     ENTER 32
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
     mov r14, rcx
-    call _helper_find
+    call _core_helper_find
     test rax, rax
     jz 1f
     mov rdi, r13
@@ -217,14 +217,14 @@ FN _call_function
     call qword ptr [rax + 8]
     LEAVE
 8:  LSTR rdi, "Call to undefined function"
-    call _val_set_error
+    call _core_val_set_error
     mov rax, V_NULL
     xor edx, edx
     xor ecx, ecx
     LEAVE
 
-# rec _obj_class(class_id) — leaf: the classes record, or 0
-FN _obj_class
+# rec _core_obj_class(class_id) — leaf: the classes record, or 0
+FN _core_obj_class
     REG_BOUNDS rax, rcx, classes
 1:  cmp rax, rcx
     jae 8f
@@ -235,28 +235,31 @@ FN _obj_class
 8:  xor eax, eax
 9:  ret
 
-# (t,a,b) _call_method(recv_slot, name_ptr, name_len, argv, argc)
+# (t,a,b) _core_call_method(recv_slot, name_ptr, name_len, argv, argc)
 #   rbx recv  r12 name  r13 len  r14 class id  r15 cursor
 #   [rsp] argv  [rsp+8] argc  [rsp+16] end
-FN _call_method
+FN _core_call_method
     ENTER 32
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
     mov qword ptr [rsp], rcx
     mov qword ptr [rsp + 8], r8
-    cmp qword ptr [rbx], V_ARRAY    # D6: a Collection
+    cmp qword ptr [rbx], V_ARRAY    # an array class (ARRAY_CLASS): Collection
     jne 7f
-    mov rax, qword ptr [rbx + 8]
-    test byte ptr [rax + ARR_FLAGS], ARRF_COLL
+    mov r11, qword ptr [rbx + 8]
+    test byte ptr [r11 + ARR_FLAGS], ARRF_COLL
     jz 8f
-    call _coll_method               # same arguments
+    call _core_arr_class                 # keeps the argument registers
+    test rax, rax
+    jz 8f
+    call qword ptr [rax + AC_METHOD]    # same arguments
     LEAVE
 7:  cmp qword ptr [rbx], V_OBJECT
     jne 8f
     mov r14, qword ptr [rbx + 8]
     mov rdi, r14
-    call _obj_class
+    call _core_obj_class
     test rax, rax
     jz 0f
     mov rax, qword ptr [rax + CLS_METHOD]
@@ -289,15 +292,15 @@ FN _call_method
     call qword ptr [r15 + 16]
     LEAVE
 8:  LSTR rdi, "Call to undefined method"
-    call _val_set_error
+    call _core_val_set_error
     mov rax, V_NULL
     xor edx, edx
     xor ecx, ecx
     LEAVE
 
-# (t,a,b) _obj_prop(t,a,b, name_ptr, name_len) — V_UNDEF when unknown
+# (t,a,b) _core_obj_prop(t,a,b, name_ptr, name_len) — V_UNDEF when unknown
 #   rbx class  r12 instance  r13 name  r14 len  r15 cursor  [rsp] end
-FN _obj_prop
+FN _core_obj_prop
     ENTER 16
     mov rbx, rsi
     mov r12, rdx
@@ -327,14 +330,14 @@ FN _obj_prop
     xor ecx, ecx
     LEAVE
 
-# (ptr, len) _obj_to_str(t,a,b) — the class's CLS_TOSTR, or ""
-FN _obj_to_str
+# (ptr, len) _core_obj_to_str(t,a,b) — the class's CLS_TOSTR, or ""
+FN _core_obj_to_str
     ENTER
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
     mov rdi, rsi
-    call _obj_class
+    call _core_obj_class
     test rax, rax
     jz 8f
     mov rax, qword ptr [rax + CLS_TOSTR]
@@ -349,9 +352,9 @@ FN _obj_to_str
     xor edx, edx
     LEAVE
 
-# (t,a,b) _val_call(t,a,b, argv, argc) — an object whose class has
+# (t,a,b) _core_val_call(t,a,b, argv, argc) — an object whose class has
 # CLS_INVOKE (a closure), or a function named by a string
-FN _val_call
+FN _core_val_call
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -361,7 +364,7 @@ FN _val_call
     cmp rbx, V_OBJECT
     jne 2f
     mov rdi, r12
-    call _obj_class
+    call _core_obj_class
     test rax, rax
     jz 8f
     mov rax, qword ptr [rax + CLS_INVOKE]
@@ -378,11 +381,11 @@ FN _val_call
     mov rsi, r13
     mov rdx, r14
     mov rcx, r15
-    call _call_function
+    call _core_call_function
     LEAVE
 8:  LSTR rdi, "Error"
     LSTR rsi, "Value not callable"
-    call _val_throw
+    call _core_val_throw
     mov rax, V_NULL
     xor edx, edx
     xor ecx, ecx

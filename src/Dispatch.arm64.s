@@ -5,14 +5,14 @@
 //  registers its own; nothing here names another module's code.
 //  Contract: framework/View/ENGINE.md, "Registries" and "Lang".
 //
-//    void  _helpers_boot(0)                         HOOK_BOOT: the helpers' index
-//    rec   _helper_find(name_ptr, name_len)         helpers record, or 0
-//    (t,a,b) _call_function(name_ptr, name_len, argv, argc)
-//    (t,a,b) _call_method(recv_slot, name_ptr, name_len, argv, argc)
-//    (t,a,b) _obj_prop(t,a,b, name_ptr, name_len)  V_UNDEF when unknown
-//    (ptr,len) _obj_to_str(t,a,b)                  "" when the class has none
-//    rec   _obj_class(class_id)                     classes record, or 0 (leaf)
-//    (t,a,b) _val_call(t,a,b, argv, argc)          a closure, or a function
+//    void  _core_helpers_boot(0)                         HOOK_BOOT: the helpers' index
+//    rec   _core_helper_find(name_ptr, name_len)         helpers record, or 0
+//    (t,a,b) _core_call_function(name_ptr, name_len, argv, argc)
+//    (t,a,b) _core_call_method(recv_slot, name_ptr, name_len, argv, argc)
+//    (t,a,b) _core_obj_prop(t,a,b, name_ptr, name_len)  V_UNDEF when unknown
+//    (ptr,len) _core_obj_to_str(t,a,b)                  "" when the class has none
+//    rec   _core_obj_class(class_id)                     classes record, or 0 (leaf)
+//    (t,a,b) _core_val_call(t,a,b, argv, argc)          a closure, or a function
 //                                                   named by a string
 //
 //  The helpers index: an open-addressing hash of record pointers (FNV-1a over
@@ -79,10 +79,10 @@ d_ieq:
 // ---------------------------------------------------------------------------
 //  helpers
 // ---------------------------------------------------------------------------
-// void _helpers_boot(arg) — HOOK_BOOT. Equal names: the higher order keeps
+// void _core_helpers_boot(arg) — HOOK_BOOT. Equal names: the higher order keeps
 // the slot (equal orders: the first record).
 //   x19 cursor  x20 end  x21 table  x22 slot index  x23 slot record  x24 name length
-FN _helpers_boot
+FN _core_helpers_boot
     ENTER
     REG_BOUNDS x19, x20, helpers
     sub x9, x20, x19
@@ -94,7 +94,7 @@ FN _helpers_boot
 1:  cmp x19, x20
     b.hs 7f
     ldr x0, [x19]
-    bl _str_len
+    bl _core_str_len
     mov x24, x0
     ldr x0, [x19]
     mov x1, x24
@@ -121,8 +121,8 @@ FN _helpers_boot
     STG x9, d_hlp_ready, x10
 8:  LEAVE
 
-// rec _helper_find(name_ptr, name_len) — the helpers record, or 0
-FN _helper_find
+// rec _core_helper_find(name_ptr, name_len) — the helpers record, or 0
+FN _core_helper_find
     ENTER
     mov x19, x0
     mov x20, x1
@@ -165,18 +165,18 @@ FN _helper_find
 8:  mov x0, #0
     LEAVE
 
-// (t,a,b) _call_function(name_ptr, name_len, argv, argc) — a helper by its
+// (t,a,b) _core_call_function(name_ptr, name_len, argv, argc) — a helper by its
 // full name, else "Prefix::rest" through the statics registry (the DB
 // facade), else the "Call to undefined function" error and null
 //   x19 name  x20 len  x21 argv  x22 argc  x23 prefix length
 //   x24 cursor  x25 end  x26 best record
-FN _call_function
+FN _core_call_function
     ENTER
     mov x19, x0
     mov x20, x1
     mov x21, x2
     mov x22, x3
-    bl _helper_find
+    bl _core_helper_find
     cbz x0, 1f
     ldr x9, [x0, #8]
     mov x0, x21
@@ -223,14 +223,14 @@ FN _call_function
     blr x9
     LEAVE
 8:  LSTR x0, "Call to undefined function"
-    bl _val_set_error
+    bl _core_val_set_error
     mov x0, #V_NULL
     mov x1, #0
     mov x2, #0
     LEAVE
 
-// rec _obj_class(class_id) — leaf: the classes record, or 0
-FN _obj_class
+// rec _core_obj_class(class_id) — leaf: the classes record, or 0
+FN _core_obj_class
     REG_BOUNDS x9, x10, classes
 1:  cmp x9, x10
     b.hs 8f
@@ -244,12 +244,12 @@ FN _obj_class
 9:  mov x0, x9
     ret
 
-// (t,a,b) _call_method(recv_slot, name_ptr, name_len, argv, argc) — a
+// (t,a,b) _core_call_method(recv_slot, name_ptr, name_len, argv, argc) — a
 // Collection (Support/Collection), a class that resolves its own methods
 // (CLS_METHOD), else the methods registry: handler(recv_slot, argv, argc)
 //   x19 recv  x20 name  x21 len  x22 argv  x23 argc  x24 class id
 //   x25 cursor  x26 end
-FN _call_method
+FN _core_call_method
     ENTER
     mov x19, x0
     mov x20, x1
@@ -257,18 +257,22 @@ FN _call_method
     mov x22, x3
     mov x23, x4
     ldr x9, [x19]
-    cmp x9, #V_ARRAY                // D6: a Collection
+    cmp x9, #V_ARRAY                // an array class (ARRAY_CLASS): Collection
     b.ne 7f
     ldr x10, [x19, #8]
-    ldr x10, [x10, #ARR_FLAGS]
-    tbz x10, #1, 8f
-    bl _coll_method                 // same arguments
+    ldr x11, [x10, #ARR_FLAGS]
+    tbz x11, #1, 8f
+    mov x9, x10
+    bl _core_arr_class                   // keeps the argument registers
+    cbz x9, 8f
+    ldr x9, [x9, #AC_METHOD]
+    blr x9                          // same arguments
     LEAVE
 7:  cmp x9, #V_OBJECT
     b.ne 8f
     ldr x24, [x19, #8]
     mov x0, x24
-    bl _obj_class
+    bl _core_obj_class
     cbz x0, 0f
     ldr x9, [x0, #CLS_METHOD]
     cbz x9, 0f
@@ -299,16 +303,16 @@ FN _call_method
     blr x9
     LEAVE
 8:  LSTR x0, "Call to undefined method"
-    bl _val_set_error
+    bl _core_val_set_error
     mov x0, #V_NULL
     mov x1, #0
     mov x2, #0
     LEAVE
 
-// (t,a,b) _obj_prop(t,a,b, name_ptr, name_len) — the props registry:
+// (t,a,b) _core_obj_prop(t,a,b, name_ptr, name_len) — the props registry:
 // getter(instance); V_UNDEF when unknown
 //   x19 class  x20 instance  x21 name  x22 len  x23 cursor  x24 end
-FN _obj_prop
+FN _core_obj_prop
     ENTER
     mov x19, x1
     mov x20, x2
@@ -338,14 +342,14 @@ FN _obj_prop
     mov x2, #0
     LEAVE
 
-// (ptr, len) _obj_to_str(t,a,b) — the class's CLS_TOSTR, or ""
-FN _obj_to_str
+// (ptr, len) _core_obj_to_str(t,a,b) — the class's CLS_TOSTR, or ""
+FN _core_obj_to_str
     ENTER
     mov x19, x0
     mov x20, x1
     mov x21, x2
     mov x0, x1
-    bl _obj_class
+    bl _core_obj_class
     cbz x0, 8f
     ldr x9, [x0, #CLS_TOSTR]
     cbz x9, 8f
@@ -358,10 +362,10 @@ FN _obj_to_str
     mov x1, #0
     LEAVE
 
-// (t,a,b) _val_call(t,a,b, argv, argc) — call a callable value: an object
+// (t,a,b) _core_val_call(t,a,b, argv, argc) — call a callable value: an object
 // whose class has CLS_INVOKE (a closure), or a function named by a string
 // ('strtoupper')
-FN _val_call
+FN _core_val_call
     ENTER
     mov x19, x0
     mov x20, x1
@@ -371,7 +375,7 @@ FN _val_call
     cmp x19, #V_OBJECT
     b.ne 2f
     mov x0, x20
-    bl _obj_class
+    bl _core_obj_class
     cbz x0, 8f
     ldr x9, [x0, #CLS_INVOKE]
     cbz x9, 8f
@@ -386,11 +390,11 @@ FN _val_call
     mov x1, x21
     mov x2, x22
     mov x3, x23
-    bl _call_function
+    bl _core_call_function
     LEAVE
 8:  LSTR x0, "Error"
     LSTR x1, "Value not callable"
-    bl _val_throw
+    bl _core_val_throw
     mov x0, #V_NULL
     mov x1, #0
     mov x2, #0

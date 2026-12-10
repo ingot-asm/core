@@ -2,13 +2,19 @@
 //  Ingot — the one include for application code (and every framework file)
 //
 //  A build picks one OS, one architecture and a set of modules (framework.mk):
-//      os.inc        framework/include/os/<darwin|linux>/    sections, constants
-//      arch.inc      framework/include/arch/<arm64|x86_64>/  LA, LSTR, FN, ENTER...
+//      os.inc        the platform package's (PlatformLinux/, PlatformDarwin/
+//                    include/): sections, constants
+//      arch.inc      the platform package's include/arch/<arm64|x86_64>/:
+//                    LA, LSTR, FN, ENTER... (the CPU macros)
 //      registry.inc  the registries' entry macros (MODULES.md "Extension points")
 //      core/value.inc  the value model: V_* tags, arrays, builtin object ids
-//      view.inc      View's public header: the directive API
-//      thread.inc    the per-thread context; its T_* offsets come from the
-//                    build's generated tvars.inc (the selected modules')
+//      core/thread.inc the per-thread context: the platform's thread block
+//                    (platform/thread.inc), then the T_* offsets from the
+//                    build's generated tvars.inc (the selected packages')
+//      core/controller.inc  Core/include/arch/<arch>/: WITH_CSTR, VIEW...
+//  Other packages' public headers (view.inc, session.inc, db.inc, sqlite.inc,
+//  sql.inc) are included by the files that use them: a package's include/
+//  is on the include path only when the package is in the build.
 //
 //  This file is included by architecture-specific code AND by pure-data files
 //  (routes/web.s, database/tables/*.s), so it must stay instruction-free and
@@ -19,8 +25,8 @@
 .include "arch.inc"
 .include "registry.inc"
 .include "core/value.inc"
-.include "view.inc"
 .include "core/thread.inc"
+.include "core/controller.inc"
 
 // ---------------------------------------------------------------------------
 //  The app contract — an application *contributes* to the framework's
@@ -28,7 +34,7 @@
 //  leaving a contribution out means "none":
 //
 //    routes/web.s              Route_get "/", HomeController, index, "home"
-//    app/Http/Kernel.s         MIDDLEWARE _RedirectTrailingSlash
+//    app/Http/Kernel.s         MIDDLEWARE _http_RedirectTrailingSlash
 //    app/View/components.s     BLADE_COMPONENT "greeting", _Component_Greeting, "name"
 //    app/Providers/…           SERVICE_PROVIDER _AppServiceProvider_boot
 //    database/tables/users.s   USER_PROVIDER users_table, user_passwords
@@ -42,7 +48,7 @@
 //      Route_get  "/posts/{slug}", PostController, show, "posts.show"
 //
 //  calls _PostController_show with the route parameters as (ptr, len)
-//  pairs. Routes match in declaration order; `ingot route:list` lists them.
+//  pairs. Routes match in declaration order; `anvil route:list` lists them.
 // ---------------------------------------------------------------------------
 .macro Route_get uri, ctrl, meth, name=""
     ROUTE GET, "\uri", _\ctrl\()_\meth, "\ctrl@\meth", "\name"

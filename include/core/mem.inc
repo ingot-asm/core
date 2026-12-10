@@ -19,14 +19,14 @@
 .equ MEM_DEF_REQ,    0x8000000  /* MEMORY_REQUEST_LIMIT: 128 MiB, PHP's default memory_limit */
 .equ MEM_DEF_CACHE,  -2000      /* DB_CACHE_SIZE: SQLite's SQLITE_DEFAULT_CACHE_SIZE (KiB when negative) */
 
-// _chunk_alloc failure reasons (x1)
+// _core_chunk_alloc failure reasons (x1)
 .equ MEM_OK,         0
 .equ MEM_E_LIMIT,    1          /* MEMORY_LIMIT would be exceeded */
 .equ MEM_E_OS,       2          /* the kernel refused (mmap failed) */
 .equ MEM_E_ITEM,     3          /* one allocation larger than MEMORY_ITEM_MAX (arena / heap) */
 .equ MEM_E_REQ,      4          /* the request's arena would pass MEMORY_REQUEST_LIMIT */
 
-// _mem_pool (global, shared by every thread; MP_LOCK guards the lists)
+// _core_mem_pool (global, shared by every thread; MP_LOCK guards the lists)
 .equ MP_LOCK,      0            /* u32 lock word: 0 free, 1 held (2 = held + waiters: phase T's futex) */
 .equ MP_BASE,      8            /* the reserved region [base, end) */
 .equ MP_END,       16
@@ -36,7 +36,7 @@
 .equ MP_WARMB,     48           /* bytes on the warm list */
 .equ MP_LIVE,      56           /* bytes in live runs (checked against MEMORY_LIMIT) */
 .equ MP_PEAK,      64           /* the most MP_LIVE ever was */
-.equ MP_INIT,      72           /* 1 once _mem_boot ran */
+.equ MP_INIT,      72           /* 1 once _core_mem_boot ran */
 .equ MP_RESV,      80           /* bytes of address space reserved for the region */
 .equ MP_NMADV,     88           /* madvise calls (atomic counter; tests read it) */
 .equ MP_RELEASED,  96           /* bytes given back with madvise (atomic counter) */
@@ -53,11 +53,11 @@
 .equ ARN_END,      8            /* end of the current block */
 .equ ARN_CUR,      16           /* the current block */
 .equ ARN_FIRST,    24           /* the first block: kept across resets (ARENA_KEEP) */
-.equ ARN_JMP,      32           /* MEMJMP* of the active _mem_catch, 0 = none */
+.equ ARN_JMP,      32           /* MEMJMP* of the active _core_mem_catch, 0 = none */
 .equ ARN_NOTHROW,  40           /* > 0: failures return 0 even under a catch (SQL engine) */
 .equ ARN_BYTES,    48           /* bytes in blocks (first included) */
 .equ ARN_ERR,      56           /* MEM_E_* of the last failed allocation */
-.equ ARN_ENGINE,   64           /* 1 while _sql_alloc allocates: SQLite's own memory, outside MEMORY_REQUEST_LIMIT (as PHP's memory_limit) */
+.equ ARN_ENGINE,   64           /* 1 while _sqlite_alloc allocates: SQLite's own memory, outside MEMORY_REQUEST_LIMIT (as PHP's memory_limit) */
 .equ ARN_EBYTES,   72           /* bytes in blocks taken for the engine (not counted against MEMORY_REQUEST_LIMIT; first block excluded) */
 .equ ARN_SIZE,     80           /* at most 128: core/thread.inc's TC_ARENA..TC_V */
 .equ ARENA_KEEP,   0x100000     /* the first block: 1 MiB, never returned */
@@ -65,5 +65,5 @@
 .equ ARENA_BIG,    0x40000      /* an allocation above 256 KiB gets its own run */
 .equ ARENA_HDR,    32           /* block header: [next, size, -, -] */
 
-// _mem_catch's buffer: x19..x30, sp, d8..d15
+// _core_mem_catch's buffer: x19..x30, sp, d8..d15
 .equ MEMJMP_SIZE,  176

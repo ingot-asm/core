@@ -4,18 +4,18 @@
 //  response buffer) comes from here, in runs of whole 64 KiB chunks.
 //  Contract: framework/View/ENGINE.md, "Memory"; layouts: mem.inc.
 //
-//    void        _mem_boot()                 config from the environment /
+//    void        _core_mem_boot()                 config from the environment /
 //                                            .env, reserve the region (once)
-//    (ptr, err)  _chunk_alloc(bytes)         a run of round_up(bytes, 64 KiB)
+//    (ptr, err)  _core_chunk_alloc(bytes)         a run of round_up(bytes, 64 KiB)
 //                                            bytes; err MEM_E_LIMIT / MEM_E_OS
-//    void        _chunk_free(ptr, bytes)     (bytes as passed to _chunk_alloc)
-//    (v, ok, suffixed) _mem_parse_size(ptr, len)   "512M", "-2000", "64k"
-//    (live, peak, limit, nmadvise, released, warm) _mem_stats()
+//    void        _core_chunk_free(ptr, bytes)     (bytes as passed to _core_chunk_alloc)
+//    (v, ok, suffixed) _core_mem_parse_size(ptr, len)   "512M", "-2000", "64k"
+//    (live, peak, limit, nmadvise, released, warm) _core_mem_stats()
 //
-//  Globals: _mem_limit (MEMORY_LIMIT, bytes), _mem_req_limit
-//  (MEMORY_REQUEST_LIMIT, one request's arena), _mem_item_max
-//  (MEMORY_ITEM_MAX), _mem_cache_size (DB_CACHE_SIZE, PRAGMA cache_size
-//  semantics), _mem_pool (MP_*).
+//  Globals: _core_mem_limit (MEMORY_LIMIT, bytes), _core_mem_req_limit
+//  (MEMORY_REQUEST_LIMIT, one request's arena), _core_mem_item_max
+//  (MEMORY_ITEM_MAX), _core_mem_cache_size (DB_CACHE_SIZE, PRAGMA cache_size
+//  semantics), _core_mem_pool (MP_*).
 //
 //  Address space: MEMORY_LIMIT (at most 64 GiB) is reserved once with
 //  PROT_READ|WRITE, MAP_PRIVATE|ANON|NORESERVE — nothing is committed until
@@ -40,7 +40,7 @@
 //  ldaxr/stxr acquire and stlr release (no LSE needed). The word's values
 //  0 free / 1 held (2 = held with sleepers stays reserved). Phase T kept
 //  the spinlock (critical sections are a few list operations) but a waiter
-//  that spun 64 rounds gives its CPU away (_spin_pause: sched_yield), so an
+//  that spun 64 rounds gives its CPU away (_core_spin_pause: sched_yield), so an
 //  owner preempted under oversubscription runs again. The lock is never held across a system call: mmap and madvise
 //  run outside it, on runs no other thread can see yet. Counters touched
 //  outside the lock (MP_NMADV, MP_RELEASED, MP_NMAP) use ldxr/stxr loops.
@@ -57,13 +57,13 @@
 
 SECTION_DATA
 .p2align 6
-.globl _mem_pool, _mem_limit, _mem_item_max, _mem_cache_size, _mem_debug, _mem_req_limit
-_mem_pool:       .space MP_SIZE
-_mem_debug:      .quad 0            // MEMORY_DEBUG set: _mem_debug_line prints
-_mem_limit:      .quad MEM_DEF_LIMIT
-_mem_item_max:   .quad MEM_DEF_ITEM
-_mem_req_limit:  .quad MEM_DEF_REQ      // MEMORY_REQUEST_LIMIT (per request: PHP's memory_limit)
-_mem_cache_size: .quad MEM_DEF_CACHE
+.globl _core_mem_pool, _core_mem_limit, _core_mem_item_max, _core_mem_cache_size, _core_mem_debug, _core_mem_req_limit
+_core_mem_pool:       .space MP_SIZE
+_core_mem_debug:      .quad 0            // MEMORY_DEBUG set: _core_mem_debug_line prints
+_core_mem_limit:      .quad MEM_DEF_LIMIT
+_core_mem_item_max:   .quad MEM_DEF_ITEM
+_core_mem_req_limit:  .quad MEM_DEF_REQ      // MEMORY_REQUEST_LIMIT (per request: PHP's memory_limit)
+_core_mem_cache_size: .quad MEM_DEF_CACHE
 ck_nodes:        .quad 0            // the node array
 ck_nnext:        .quad 0            // nodes handed out so far
 ck_nfree:        .quad 0            // recycled nodes (ND_NEXT chain)
@@ -90,7 +90,7 @@ ck_lock:
     subs x10, x10, #1
     b.ne 3b
     stp x29, x30, [sp, #-16]!       // still held (its owner may be preempted):
-    bl _spin_pause                  // give the CPU away (keeps every register)
+    bl _core_spin_pause                  // give the CPU away (keeps every register)
     ldp x29, x30, [sp], #16
     b 2b
 
@@ -142,11 +142,11 @@ nd_put:
 //  configuration
 // ---------------------------------------------------------------------------
 
-// (value, ok, suffixed) _mem_parse_size(ptr, len) — leaf. Optional
+// (value, ok, suffixed) _core_mem_parse_size(ptr, len) — leaf. Optional
 // surrounding blanks, an optional '-', decimal digits, an optional K / M / G
 // (either case: ×1024, ×1024², ×1024³, as PHP's ini sizes). ok = 0 when
 // malformed; suffixed = 1 when a suffix was given.
-FN _mem_parse_size
+FN _core_mem_parse_size
     add x9, x0, x1                  // end
 1:  cmp x0, x9                      // leading blanks
     b.hs 90f
@@ -226,9 +226,9 @@ FN _mem_parse_size
 env_size:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _env
+    bl _dotenv_env
     cbz x0, 1f
-    bl _mem_parse_size
+    bl _core_mem_parse_size
     ldp x29, x30, [sp], #16
     ret
 1:  mov x1, #0
@@ -236,13 +236,13 @@ env_size:
     ldp x29, x30, [sp], #16
     ret
 
-// void _mem_boot() — MEMORY_LIMIT, MEMORY_REQUEST_LIMIT, MEMORY_ITEM_MAX,
+// void _core_mem_boot() — MEMORY_LIMIT, MEMORY_REQUEST_LIMIT, MEMORY_ITEM_MAX,
 // DB_CACHE_SIZE from the
-// environment / .env (call after _env_load), then the reservation. Runs
-// once; _chunk_alloc calls it if nobody did.
-FN _mem_boot
+// environment / .env (call after _dotenv_env_load), then the reservation. Runs
+// once; _core_chunk_alloc calls it if nobody did.
+FN _core_mem_boot
     ENTER
-    LA x19, _mem_pool
+    LA x19, _core_mem_pool
     ldr x9, [x19, #MP_INIT]
     cbnz x9, 99f
     mov x9, #1
@@ -258,7 +258,7 @@ FN _mem_boot
 1:  mov x9, #MEM_MIN_LIMIT
     cmp x0, x9
     csel x0, x9, x0, lt
-11: STG x0, _mem_limit, x9
+11: STG x0, _core_mem_limit, x9
     // MEMORY_REQUEST_LIMIT: one request's arena; -1 = unlimited; at least
     // MEM_MIN_LIMIT
 2:  LSTR x0, "MEMORY_REQUEST_LIMIT"
@@ -271,7 +271,7 @@ FN _mem_boot
 12: mov x9, #MEM_MIN_LIMIT
     cmp x0, x9
     csel x0, x9, x0, lt
-13: STG x0, _mem_req_limit, x9
+13: STG x0, _core_mem_req_limit, x9
     // MEMORY_ITEM_MAX: bytes; -1 (or 0) = no cap beyond the limit
 22: LSTR x0, "MEMORY_ITEM_MAX"
     bl env_size
@@ -279,7 +279,7 @@ FN _mem_boot
     cmp x0, #0
     b.gt 21f
     mov x0, #MEM_UNLIMITED
-21: STG x0, _mem_item_max, x9
+21: STG x0, _core_mem_item_max, x9
     // DB_CACHE_SIZE: PRAGMA cache_size semantics (pages, or -KiB); with a
     // K/M/G suffix it is a byte budget: -(bytes / 1024)
 3:  LSTR x0, "DB_CACHE_SIZE"
@@ -295,10 +295,10 @@ FN _mem_boot
     mov x9, #-0x80000000
     cmp x0, x9
     csel x0, x9, x0, lt
-    STG x0, _mem_cache_size, x9
+    STG x0, _core_mem_cache_size, x9
     // MEMORY_DEBUG: anything but empty / 0 / false
 4:  LSTR x0, "MEMORY_DEBUG"
-    bl _env
+    bl _dotenv_env
     cbz x1, 41f
     cmp x1, #1
     b.ne 40f
@@ -308,20 +308,20 @@ FN _mem_boot
 40: cmp x1, #5
     b.ne 401f
     LSTR x2, "false"
-    bl _slice_eq_cstr
+    bl _core_slice_eq_cstr
     cbnz x0, 41f
 401: mov x9, #1
-    STG x9, _mem_debug, x10
+    STG x9, _core_mem_debug, x10
     // the node array
 41: mov x0, #0
     mov x1, #(NODES_MAX * ND_SIZEOF)
     mov x2, #(PROT_READ | PROT_WRITE)
     mov x3, #(MAP_PRIVATE | MAP_ANON | MAP_NORESERVE)
-    bl _sys_mmap
+    bl _platform_sys_mmap
     tbnz x0, #63, 5f
     STG x0, ck_nodes, x9
     // the region: MEMORY_LIMIT of address space (≤ 64 GiB), halved on refusal
-5:  LDG x20, _mem_limit
+5:  LDG x20, _core_mem_limit
     mov x9, #MEM_RESV_MAX
     cmp x20, x9
     csel x20, x9, x20, hi
@@ -335,7 +335,7 @@ FN _mem_boot
     mov x1, x20
     mov x2, #(PROT_READ | PROT_WRITE)
     mov x3, #(MAP_PRIVATE | MAP_ANON | MAP_NORESERVE)
-    bl _sys_mmap
+    bl _platform_sys_mmap
     tbz x0, #63, 7f
     lsr x20, x20, #1
     and x20, x20, #~MEM_CHUNK_MASK
@@ -351,14 +351,14 @@ FN _mem_boot
 //  runs
 // ---------------------------------------------------------------------------
 
-// (ptr, err) _chunk_alloc(bytes)
-FN _chunk_alloc
+// (ptr, err) _core_chunk_alloc(bytes)
+FN _core_chunk_alloc
     ENTER
     mov x19, x0
-    LA x20, _mem_pool
+    LA x20, _core_mem_pool
     ldr x9, [x20, #MP_INIT]
     cbnz x9, 1f
-    bl _mem_boot
+    bl _core_mem_boot
 1:  mov x9, #MEM_UNLIMITED          // absurd sizes: over any limit
     cmp x19, x9
     b.hs 92f
@@ -371,7 +371,7 @@ FN _chunk_alloc
     bl ck_lock
     ldr x9, [x20, #MP_LIVE]
     add x21, x9, x19                // live after
-    LDG x10, _mem_limit
+    LDG x10, _core_mem_limit
     cmp x21, x10
     b.hi 91f
     // the warm list (LIFO), then the cold list (by address): first fit,
@@ -430,7 +430,7 @@ FN _chunk_alloc
     mov x1, x19
     mov x2, #(PROT_READ | PROT_WRITE)
     mov x3, #(MAP_PRIVATE | MAP_ANON)
-    bl _sys_mmap
+    bl _platform_sys_mmap
     tbnz x0, #63, 71f
     mov x21, x0
     add x0, x20, #MP_NMAP
@@ -466,8 +466,8 @@ FN _chunk_alloc
     mov x1, #MEM_E_LIMIT
     LEAVE
 
-// void _chunk_free(ptr, bytes) — 0 is ignored
-FN _chunk_free
+// void _core_chunk_free(ptr, bytes) — 0 is ignored
+FN _core_chunk_free
     ENTER
     cbz x0, 99f
     mov x19, x0
@@ -476,7 +476,7 @@ FN _chunk_free
     mov x9, #MEM_CHUNK_MASK
     add x20, x1, x9
     and x20, x20, #~MEM_CHUNK_MASK  // x20 = run size
-    LA x21, _mem_pool
+    LA x21, _core_mem_pool
     mov x0, x21
     bl ck_lock
     ldr x9, [x21, #MP_LIVE]
@@ -503,7 +503,7 @@ FN _chunk_free
     mov x0, x19
     mov x1, x20
     mov x2, #MADV_RELEASE
-    bl _sys_madvise
+    bl _platform_sys_madvise
     add x0, x21, #MP_NMADV
     mov x1, #1
     bl ck_atomic_add
@@ -560,21 +560,21 @@ FN _chunk_free
     bl ck_unlock
 99: LEAVE
 
-// (live, peak, limit, nmadvise, released, warm) _mem_stats()
-FN _mem_stats
-    LA x9, _mem_pool
+// (live, peak, limit, nmadvise, released, warm) _core_mem_stats()
+FN _core_mem_stats
+    LA x9, _core_mem_pool
     ldr x0, [x9, #MP_LIVE]
     ldr x1, [x9, #MP_PEAK]
-    LDG x2, _mem_limit
+    LDG x2, _core_mem_limit
     ldr x3, [x9, #MP_NMADV]
     ldr x4, [x9, #MP_RELEASED]
     ldr x5, [x9, #MP_WARMB]
     ret
 
-// void _mem_debug_line() — with MEMORY_DEBUG set, one line on stderr:
+// void _core_mem_debug_line() — with MEMORY_DEBUG set, one line on stderr:
 // "memory: live=… peak=… arena=… heap=… warm=… madvise=… released=…"
-FN _mem_debug_line
-    LDG x9, _mem_debug
+FN _core_mem_debug_line
+    LDG x9, _core_mem_debug
     cbnz x9, 1f
     ret
 1:  ENTER
@@ -582,41 +582,41 @@ FN _mem_debug_line
     mov x19, sp
     mov x0, x19
     LSTR x1, "memory: live="
-    bl _buf_cstr
-    LA x20, _mem_pool
+    bl _core_buf_cstr
+    LA x20, _core_mem_pool
     ldr x1, [x20, #MP_LIVE]
-    bl _buf_uint
+    bl _core_buf_uint
     LSTR x1, " peak="
-    bl _buf_cstr
+    bl _core_buf_cstr
     ldr x1, [x20, #MP_PEAK]
-    bl _buf_uint
+    bl _core_buf_uint
     LSTR x1, " arena="
-    bl _buf_cstr
+    bl _core_buf_cstr
     TCTX x9
     add x9, x9, #TC_ARENA
     ldr x1, [x9, #ARN_BYTES]
-    bl _buf_uint
+    bl _core_buf_uint
     LSTR x1, " heap="
-    bl _buf_cstr
-    LDG x1, _heap_reserved
-    bl _buf_uint
+    bl _core_buf_cstr
+    LDG x1, _core_heap_reserved
+    bl _core_buf_uint
     LSTR x1, " warm="
-    bl _buf_cstr
+    bl _core_buf_cstr
     ldr x1, [x20, #MP_WARMB]
-    bl _buf_uint
+    bl _core_buf_uint
     LSTR x1, " madvise="
-    bl _buf_cstr
+    bl _core_buf_cstr
     ldr x1, [x20, #MP_NMADV]
-    bl _buf_uint
+    bl _core_buf_uint
     LSTR x1, " released="
-    bl _buf_cstr
+    bl _core_buf_cstr
     ldr x1, [x20, #MP_RELEASED]
-    bl _buf_uint
+    bl _core_buf_uint
     mov w9, #10
     strb w9, [x0], #1
     sub x2, x0, x19
     mov x1, x19
     mov x0, #2
-    bl _write_all
+    bl _core_write_all
     add sp, sp, #256
     LEAVE

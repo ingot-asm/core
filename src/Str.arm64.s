@@ -3,8 +3,8 @@
 // ============================================================================
 .include "ingot.inc"
 
-// size_t _str_len(cstr)
-FN _str_len
+// size_t _core_str_len(cstr)
+FN _core_str_len
     mov x1, x0
 1:  ldrb w2, [x1], #1
     cbnz w2, 1b
@@ -12,8 +12,8 @@ FN _str_len
     sub x0, x0, #1
     ret
 
-// dst_end _mem_copy(dst, src, len)
-FN _mem_copy
+// dst_end _core_mem_copy(dst, src, len)
+FN _core_mem_copy
     cbz x2, 2f
 1:  ldrb w3, [x1], #1
     strb w3, [x0], #1
@@ -21,16 +21,16 @@ FN _mem_copy
     b.ne 1b
 2:  ret
 
-// dst_end _buf_cstr(dst, cstr)   — copies without the NUL
-FN _buf_cstr
+// dst_end _core_buf_cstr(dst, cstr)   — copies without the NUL
+FN _core_buf_cstr
 1:  ldrb w3, [x1], #1
     cbz w3, 2f
     strb w3, [x0], #1
     b 1b
 2:  ret
 
-// bool _mem_eq(a, b, len)
-FN _mem_eq
+// bool _core_mem_eq(a, b, len)
+FN _core_mem_eq
     cbz x2, 2f
 1:  ldrb w3, [x0], #1
     ldrb w4, [x1], #1
@@ -43,8 +43,8 @@ FN _mem_eq
 3:  mov x0, #0
     ret
 
-// bool _slice_eq_cstr(ptr, len, cstr)
-FN _slice_eq_cstr
+// bool _core_slice_eq_cstr(ptr, len, cstr)
+FN _core_slice_eq_cstr
 1:  cbz x1, 2f
     ldrb w3, [x0], #1
     ldrb w4, [x2], #1
@@ -60,8 +60,8 @@ FN _slice_eq_cstr
 3:  mov x0, #0
     ret
 
-// bool _slice_starts_cstr(ptr, len, cstr)
-FN _slice_starts_cstr
+// bool _core_slice_starts_cstr(ptr, len, cstr)
+FN _core_slice_starts_cstr
 1:  ldrb w4, [x2], #1
     cbz w4, 2f
     cbz x1, 3f
@@ -75,8 +75,8 @@ FN _slice_starts_cstr
 3:  mov x0, #0
     ret
 
-// bool _slice_ends_cstr(ptr, len, cstr)
-FN _slice_ends_cstr
+// bool _core_slice_ends_cstr(ptr, len, cstr)
+FN _core_slice_ends_cstr
     mov x3, #0
 1:  ldrb w4, [x2, x3]
     cbz w4, 2f
@@ -98,8 +98,8 @@ FN _slice_ends_cstr
 5:  mov x0, #1
     ret
 
-// index _mem_find(hay, haylen, needle, needlelen)  -> -1 if absent
-FN _mem_find
+// index _core_mem_find(hay, haylen, needle, needlelen)  -> -1 if absent
+FN _core_mem_find
     cbz x3, 9f
     cmp x3, x1
     b.hi 8f
@@ -130,17 +130,17 @@ FN _mem_find
 9:  mov x0, #0
     ret
 
-// index _mem_find_cstr(hay, haylen, cstr)
-FN _mem_find_cstr
+// index _core_mem_find_cstr(hay, haylen, cstr)
+FN _core_mem_find_cstr
     mov x3, #0
 1:  ldrb w9, [x2, x3]
     cbz w9, 2f
     add x3, x3, #1
     b 1b
-2:  b _mem_find
+2:  b _core_mem_find
 
-// index _mem_find_ci(hay, haylen, lowercase_cstr) — ASCII case-insensitive
-FN _mem_find_ci
+// index _core_mem_find_ci(hay, haylen, lowercase_cstr) — ASCII case-insensitive
+FN _core_mem_find_ci
     mov x3, #0
 0:  ldrb w9, [x2, x3]
     cbz w9, 1f
@@ -176,8 +176,8 @@ FN _mem_find_ci
 9:  mov x0, #0
     ret
 
-// index _mem_chr(ptr, len, byte) -> -1 if absent
-FN _mem_chr
+// index _core_mem_chr(ptr, len, byte) -> -1 if absent
+FN _core_mem_chr
     mov x3, #0
 1:  cmp x3, x1
     b.hs 2f
@@ -191,8 +191,8 @@ FN _mem_chr
 3:  mov x0, x3
     ret
 
-// (value, ok) _parse_uint(ptr, len) — skips leading spaces, stops at non-digit
-FN _parse_uint
+// (value, ok) _core_parse_uint(ptr, len) — skips leading spaces, stops at non-digit
+FN _core_parse_uint
     mov x2, #0
     mov x3, #0
     mov x5, #10
@@ -217,8 +217,8 @@ FN _parse_uint
     cset x1, ne
     ret
 
-// len _uint_to_str(n, buf)
-FN _uint_to_str
+// len _core_uint_to_str(n, buf)
+FN _core_uint_to_str
     sub sp, sp, #32
     mov x2, sp
     mov x3, #0
@@ -238,22 +238,22 @@ FN _uint_to_str
     add sp, sp, #32
     ret
 
-// dst_end _buf_uint(dst, n)
-FN _buf_uint
+// dst_end _core_buf_uint(dst, n)
+FN _core_buf_uint
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
     mov x0, x1
     mov x1, x19
-    bl _uint_to_str
+    bl _core_uint_to_str
     add x0, x19, x0
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
-// dst_end _buf_uint2(dst, n) — zero-padded to two digits
-FN _buf_uint2
+// dst_end _core_buf_uint2(dst, n) — zero-padded to two digits
+FN _core_buf_uint2
     mov x9, #10
     udiv x10, x1, x9
     msub x11, x10, x9, x1
@@ -263,8 +263,8 @@ FN _buf_uint2
     strb w11, [x0], #1
     ret
 
-// (ptr, len) _trim(ptr, len)  — strips bytes <= ' ' from both ends
-FN _trim
+// (ptr, len) _core_trim(ptr, len)  — strips bytes <= ' ' from both ends
+FN _core_trim
 1:  cbz x1, 9f
     ldrb w2, [x0]
     cmp w2, #32
@@ -280,12 +280,12 @@ FN _trim
     cbnz x1, 3b
 9:  ret
 
-// (ptr, len) _url_decode(ptr, len) — form decoding ('+' and %XX) into the arena
-// (ptr, len) _url_decode_path(ptr, len) — path decoding (%XX only)
-FN _url_decode_path
+// (ptr, len) _core_url_decode(ptr, len) — form decoding ('+' and %XX) into the arena
+// (ptr, len) _core_url_decode_path(ptr, len) — path decoding (%XX only)
+FN _core_url_decode_path
     mov x15, #0
     b 0f
-FN _url_decode
+FN _core_url_decode
     mov x15, #1
 0:  stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -294,7 +294,7 @@ FN _url_decode
     mov x19, x0
     mov x20, x1
     add x0, x1, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 8f
     mov x21, x0                 // dst base
     mov x2, x0                  // dst cursor
@@ -350,8 +350,8 @@ FN _url_decode
 52: mov w10, #-1
     ret
 
-// bool _str_cmp_eq(cstr a, cstr b)
-FN _str_cmp_eq
+// bool _core_str_cmp_eq(cstr a, cstr b)
+FN _core_str_cmp_eq
 1:  ldrb w2, [x0], #1
     ldrb w3, [x1], #1
     cmp w2, w3

@@ -20,6 +20,7 @@
 //    methods    { class, name_cstr, fn }            METHOD   $obj->name(...)
 //    props      { class, name_cstr, fn }            PROP     $obj->name
 //    classes    { id, name, nameof, tostr, method, invoke }  OBJ_CLASS (6 quads)
+//    arrclass   { flag, name, lcname, tostr, method, prop, new }  ARRAY_CLASS (7 quads)
 //    directives { name, handler, flags, rawend }    DIRECTIVE  (4 quads)
 //  and the application's contributions (R5; ingot.inc has the app-facing
 //  Route_get … wrappers):
@@ -36,8 +37,8 @@
 .equ REG_ENTRY, 24              /* bytes per record, every registry */
 
 // --- hooks: functions other layers call without knowing who provides them.
-//  Run kinds: _hooks_run(kind, arg) calls every fn(arg) of the kind, by
-//  ascending order. Slot kinds: _hook_find(kind) gives the fn with the
+//  Run kinds: _core_hooks_run(kind, arg) calls every fn(arg) of the kind, by
+//  ascending order. Slot kinds: _core_hook_find(kind) gives the fn with the
 //  highest order (an application can override the framework's), or 0.
 .equ HOOK_BOOT,        1        /* run: fn(0) after .env + memory, before AppServiceProvider::boot */
 .equ HOOK_REQUEST_END, 2        /* run: fn(0) at the end of a request / console command */
@@ -80,7 +81,7 @@ l_reg_cmd_\@: .asciz "\name"
 .endm
 
 // --- drivers: "<kind>.<name>" → an operation table (e.g. "db.sqlite" → a
-//  DRIVER, db.inc). _driver_find(name_cstr) → table or 0.
+//  DRIVER, db.inc). _core_driver_find(name_cstr) → table or 0.
 .macro DRIVER name, table
     SECTION_CSTRING
 l_reg_drv_\@: .asciz "\name"
@@ -143,6 +144,29 @@ l_reg_prp_\@: .asciz "\name"
 .macro OBJ_CLASS id, name=0, nameof=0, tostr=0, method=0, invoke=0
     REGISTRY_SECTION classes
     .quad \id, \name, \nameof, \tostr, \method, \invoke
+.endm
+
+// --- array classes: a V_ARRAY whose ARR_FLAGS carry `flag` (core/value.inc,
+//  ARRF_COLL) is an object of a class its owner implements (Collections:
+//  Illuminate\Support\Collection). The core finds the record with
+//  _core_arr_class (Support/Registry) and hands it the operation:
+//    name    cstr: get_class()'s answer
+//    lcname  cstr: the lowercased fully qualified name `new` matches
+//    tostr   (ptr, len) fn(t,a,b)                 the string form
+//    method  (t,a,b) fn(recv_slot, name_ptr, name_len, argv, argc)
+//    prop    (t,a,b) fn(t,a,b, name_ptr, name_len)  $x->name
+//    new     (t,a,b) fn(argv, argc)               new Class(...)
+.equ AC_FLAG,   0
+.equ AC_NAME,   8
+.equ AC_LCNAME, 16
+.equ AC_TOSTR,  24
+.equ AC_METHOD, 32
+.equ AC_PROP,   40
+.equ AC_NEW,    48
+.equ AC_SIZE,   56
+.macro ARRAY_CLASS flag, name, lcname, tostr, method, prop, new
+    REGISTRY_SECTION arrclass
+    .quad \flag, \name, \lcname, \tostr, \method, \prop, \new
 .endm
 
 // --- directives: Blade's @name (View; the record is DIR_SIZE bytes, DIR_* and

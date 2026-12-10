@@ -4,29 +4,29 @@
 #  loading, stdout. x86-64 port of Memory.arm64.s (the design notes are there
 #  and in framework/View/ENGINE.md, "Memory (phase M)").
 #
-#    ptr  _arena_alloc(size)    16-byte aligned, NOT zeroed; 0 (ARN_ERR set)
-#                               or, under a _mem_catch, PHP's fatal error
-#    void _arena_reset()        keeps the first block (1 MiB), frees the rest
-#    (ptr, len) _arena_dup(ptr, len)
-#    err  _arena_error()        MEM_E_* of the last failure
-#    0/1  _mem_catch(buf)       setjmp-like (buf: MEMJMP_SIZE bytes; one
+#    ptr  _core_arena_alloc(size)    16-byte aligned, NOT zeroed; 0 (ARN_ERR set)
+#                               or, under a _core_mem_catch, PHP's fatal error
+#    void _core_arena_reset()        keeps the first block (1 MiB), frees the rest
+#    (ptr, len) _core_arena_dup(ptr, len)
+#    err  _core_arena_error()        MEM_E_* of the last failure
+#    0/1  _core_mem_catch(buf)       setjmp-like (buf: MEMJMP_SIZE bytes; one
 #                               shot). rbx, rbp, r12-r15, rsp are as they
 #                               were at the call when it returns 1.
-#    void _mem_uncatch(), _mem_nothrow_begin(), _mem_nothrow_end()
-#    0    _mem_fail(size, reason)        (or a longjmp to the catch)
-#    (ptr, len) _mem_fatal_message()     "Allowed memory size of ..."
-#    void _mem_fatal_log()               "PHP Fatal error:  ..." on stderr
-#    cap  _mem_grow(cap, need)
-#    (ptr, len) _fd_read_heap(fd), _file_read_heap(path)
+#    void _core_mem_uncatch(), _core_mem_nothrow_begin(), _core_mem_nothrow_end()
+#    0    _core_mem_fail(size, reason)        (or a longjmp to the catch)
+#    (ptr, len) _core_mem_fatal_message()     "Allowed memory size of ..."
+#    void _core_mem_fatal_log()               "PHP Fatal error:  ..." on stderr
+#    cap  _core_mem_grow(cap, need)
+#    (ptr, len) _core_fd_read_heap(fd), _core_file_read_heap(path)
 #
 #  Register contract (callers rely on it, e.g. Database/Sqlite/Mem's
-#  _sql_alloc): _arena_alloc and _arena_reset clobber only rax, rcx, rdx
+#  _sqlite_alloc): _core_arena_alloc and _core_arena_reset clobber only rax, rcx, rdx
 #  (and flags) on every path — the slow paths save rdi, rsi, r8-r11 — and
-#  never touch xmm registers. _mem_fail clobbers rax, rcx, rdx.
+#  never touch xmm registers. _core_mem_fail clobbers rax, rcx, rdx.
 #
 #  Threads: the arena is per thread — it lives in the thread's context at
 #  TC_ARENA (thread.inc), as do the fatal message buffers; only
-#  _chunk_alloc / _chunk_free are shared. ARENA_CTX is two instructions
+#  _core_chunk_alloc / _core_chunk_free are shared. ARENA_CTX is two instructions
 #  (mov reg, fs:[0]; lea) and touches neither the flags nor another register.
 # ============================================================================
 .include "ingot.inc"
@@ -36,7 +36,7 @@
     TLA \reg, TC_ARENA
 .endm
 
-# _mem_catch buffer (MEMJMP_SIZE bytes; x86 uses the first 64)
+# _core_mem_catch buffer (MEMJMP_SIZE bytes; x86 uses the first 64)
 .equ JB_RBX, 0
 .equ JB_RBP, 8
 .equ JB_R12, 16
@@ -46,8 +46,8 @@
 .equ JB_RSP, 48
 .equ JB_RIP, 56
 
-# void _arena_reset() — clobbers rax, rcx, rdx
-FN _arena_reset
+# void _core_arena_reset() — clobbers rax, rcx, rdx
+FN _core_arena_reset
     ARENA_CTX rcx
     mov rdx, qword ptr [rcx + ARN_FIRST]
     test rdx, rdx
@@ -82,7 +82,7 @@ ar_reset_slow:
     mov rsi, qword ptr [r12 + 8]
     mov r12, qword ptr [r12]
     sub qword ptr [rbx + ARN_BYTES], rsi
-    call _chunk_free
+    call _core_chunk_free
     jmp 1b
 2:  mov qword ptr [rbx + ARN_EBYTES], 0    # the engine's blocks went too
     mov rdx, qword ptr [rbx + ARN_FIRST]
@@ -103,17 +103,17 @@ ar_reset_slow:
     pop rdi
     ret
 
-# void _arena_release() — every block back to the pool, the first included
+# void _core_arena_release() — every block back to the pool, the first included
 # (a worker thread that exits, phase T)
-FN _arena_release
+FN _core_arena_release
     ENTER
-    call _arena_reset
+    call _core_arena_reset
     ARENA_CTX rbx
     mov rdi, qword ptr [rbx + ARN_FIRST]
     test rdi, rdi
     jz 9f
     mov rsi, qword ptr [rdi + 8]
-    call _chunk_free
+    call _core_chunk_free
     xor eax, eax
     mov qword ptr [rbx + ARN_PTR], rax
     mov qword ptr [rbx + ARN_END], rax
@@ -123,12 +123,12 @@ FN _arena_release
     mov qword ptr [rbx + ARN_EBYTES], rax
 9:  LEAVE
 
-# ptr _arena_alloc(size) — the hottest code in the system. Fast path: one
+# ptr _core_arena_alloc(size) — the hottest code in the system. Fast path: one
 # compare against the current block. Clobbers rax, rcx, rdx only (on every
 # path). ARN_PTR is always 16-aligned, so ptr + round_up(size, 16) =
 # round_down(ptr + size + 15); sizes >= 2^63 go straight to the slow path,
 # so the sum cannot wrap.
-FN _arena_alloc
+FN _core_arena_alloc
     test rdi, rdi
     js ar_huge
     ARENA_CTX rcx
@@ -173,7 +173,7 @@ ar_grow:
     cmp qword ptr [r12 + ARN_FIRST], 0
     jne 2f
     mov edi, ARENA_KEEP                     # the first block
-    call _chunk_alloc
+    call _core_chunk_alloc
     test rax, rax
     jz 80f
     mov qword ptr [rax], 0
@@ -193,7 +193,7 @@ ar_grow:
     lea rcx, [rax + rbx]
     mov qword ptr [r12 + ARN_PTR], rcx
     LEAVE
-3:  cmp rbx, qword ptr [rip + _mem_item_max]
+3:  cmp rbx, qword ptr [rip + _core_mem_item_max]
     ja 81f
     lea r13, [rbx + ARENA_HDR]              # a new block: own run or ARENA_BLOCK
     cmp rbx, ARENA_BIG
@@ -207,10 +207,10 @@ ar_grow:
     sub rax, qword ptr [r12 + ARN_EBYTES]   # (PHP doesn't count SQLite's memory)
     add rax, r13
     jc 83f
-    cmp rax, qword ptr [rip + _mem_req_limit]
+    cmp rax, qword ptr [rip + _core_mem_req_limit]
     ja 83f
 5:  mov rdi, r13
-    call _chunk_alloc
+    call _core_chunk_alloc
     test rax, rax
     jz 80f
     cmp qword ptr [r12 + ARN_ENGINE], 0     # an engine block
@@ -240,16 +240,16 @@ ar_grow:
 83: mov esi, MEM_E_REQ
 82: mov qword ptr [r12 + ARN_ERR], rsi
     mov rdi, rbx
-    call _mem_fail
+    call _core_mem_fail
     LEAVE
 
-# 0 _mem_fail(size, reason) — a failed allocation of `size` bytes: under a
-# _mem_catch (and outside nothrow) PHP's fatal error, else 0. Clobbers rax,
+# 0 _core_mem_fail(size, reason) — a failed allocation of `size` bytes: under a
+# _core_mem_catch (and outside nothrow) PHP's fatal error, else 0. Clobbers rax,
 # rcx, rdx.
-FN _mem_fail
+FN _core_mem_fail
     ARENA_CTX rcx
     mov qword ptr [rcx + ARN_ERR], rsi
-    mov qword ptr [rcx + ARN_ENGINE], 0     # _sql_alloc's flag: it may not return
+    mov qword ptr [rcx + ARN_ENGINE], 0     # _sqlite_alloc's flag: it may not return
     mov rdx, qword ptr [rcx + ARN_JMP]
     test rdx, rdx
     jz 9f
@@ -275,13 +275,13 @@ FN _mem_fail
 9:  xor eax, eax
     ret
 
-# cap _mem_grow(cap, need) — leaf: max(2 cap, need), but not past
+# cap _core_mem_grow(cap, need) — leaf: max(2 cap, need), but not past
 # MEMORY_ITEM_MAX - 64 while need fits under that
-FN _mem_grow
+FN _core_mem_grow
     lea rax, [rdi + rdi]
     cmp rax, rsi
     cmovb rax, rsi
-    mov rcx, qword ptr [rip + _mem_item_max]
+    mov rcx, qword ptr [rip + _core_mem_item_max]
     sub rcx, 64
     cmp rax, rcx
     jbe 1f
@@ -290,14 +290,14 @@ FN _mem_grow
     cmova rax, rsi
 1:  ret
 
-# err _arena_error()
-FN _arena_error
+# err _core_arena_error()
+FN _core_arena_error
     ARENA_CTX rcx
     mov rax, qword ptr [rcx + ARN_ERR]
     ret
 
-# 0 _mem_catch(buf) / 1 when a fatal error unwinds to it
-FN _mem_catch
+# 0 _core_mem_catch(buf) / 1 when a fatal error unwinds to it
+FN _core_mem_catch
     mov qword ptr [rdi + JB_RBX], rbx
     mov qword ptr [rdi + JB_RBP], rbp
     mov qword ptr [rdi + JB_R12], r12
@@ -313,7 +313,7 @@ FN _mem_catch
     xor eax, eax
     ret
 
-# noreturn mem_longjmp(buf) — _mem_catch returns 1
+# noreturn mem_longjmp(buf) — _core_mem_catch returns 1
 mem_longjmp:
     mov rbx, qword ptr [rdi + JB_RBX]
     mov rbp, qword ptr [rdi + JB_RBP]
@@ -325,94 +325,94 @@ mem_longjmp:
     mov eax, 1
     jmp qword ptr [rdi + JB_RIP]
 
-# void _mem_uncatch()
-FN _mem_uncatch
+# void _core_mem_uncatch()
+FN _core_mem_uncatch
     ARENA_CTX rcx
     mov qword ptr [rcx + ARN_JMP], 0
     ret
 
-# void _mem_nothrow_begin() / _mem_nothrow_end() — clobber rcx
-FN _mem_nothrow_begin
+# void _core_mem_nothrow_begin() / _core_mem_nothrow_end() — clobber rcx
+FN _core_mem_nothrow_begin
     ARENA_CTX rcx
     inc qword ptr [rcx + ARN_NOTHROW]
     ret
 
-FN _mem_nothrow_end
+FN _core_mem_nothrow_end
     ARENA_CTX rcx
     cmp qword ptr [rcx + ARN_NOTHROW], 0
     je 1f
     dec qword ptr [rcx + ARN_NOTHROW]
 1:  ret
 
-# (ptr, len) _mem_fatal_message() — PHP's text for the last fatal
+# (ptr, len) _core_mem_fatal_message() — PHP's text for the last fatal
 #   rbx the buffer
-FN _mem_fatal_message
+FN _core_mem_fatal_message
     ENTER
     TLA rbx, Tl_fatal_msg
     mov rdi, rbx
     LSTR rsi, "Allowed memory size of "
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
-    mov rsi, qword ptr [rip + _mem_limit]   # the limit that was hit: the
+    mov rsi, qword ptr [rip + _core_mem_limit]   # the limit that was hit: the
     ARENA_CTX rcx                           # request's (MEM_E_REQ) or the process's
     cmp qword ptr [rcx + ARN_ERR], MEM_E_REQ
     jne 1f
-    mov rsi, qword ptr [rip + _mem_req_limit]
-1:  call _buf_uint
+    mov rsi, qword ptr [rip + _core_mem_req_limit]
+1:  call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " bytes exhausted (tried to allocate "
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, qword ptr fs:[Tl_fatal_tried]
-    call _buf_uint
+    call _core_buf_uint
     mov rdi, rax
     LSTR rsi, " bytes)"
-    call _buf_cstr
+    call _core_buf_cstr
     mov byte ptr [rax], 0
     mov rdx, rax
     sub rdx, rbx
     mov rax, rbx
     LEAVE
 
-# void _mem_fatal_log() — "PHP Fatal error:  <message>" on stderr, as PHP
+# void _core_mem_fatal_log() — "PHP Fatal error:  <message>" on stderr, as PHP
 # logs it
-FN _mem_fatal_log
+FN _core_mem_fatal_log
     sub rsp, 8
-    LA rdi, _log_mutex                      # the three writes stay one line (threads)
-    call _mutex_lock
+    LA rdi, _core_log_mutex                      # the three writes stay one line (threads)
+    call _core_mutex_lock
     mov edi, 2
     LSTR rsi, "PHP Fatal error:  "
     mov edx, 18
-    call _write_all
-    call _mem_fatal_message
+    call _core_write_all
+    call _core_mem_fatal_message
     mov edi, 2
     mov rsi, rax
-    call _write_all                         # rdx = len
+    call _core_write_all                         # rdx = len
     mov edi, 2
     LSTR rsi, "\n"
     mov edx, 1
-    call _write_all
-    LA rdi, _log_mutex
-    call _mutex_unlock
+    call _core_write_all
+    LA rdi, _core_log_mutex
+    call _core_mutex_unlock
     add rsp, 8
     ret
 
-# (ptr, len) _arena_dup(ptr, len) — copy a slice into the arena, NUL-terminated
-FN _arena_dup
+# (ptr, len) _core_arena_dup(ptr, len) — copy a slice into the arena, NUL-terminated
+FN _core_arena_dup
     push rbx
     push r12
     sub rsp, 8
     mov rbx, rdi
     mov r12, rsi
     lea rdi, [rsi + 1]
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 1f
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
     mov rbx, rax
-    call _mem_copy
+    call _core_mem_copy
     mov byte ptr [rax], 0
     mov rax, rbx
 1:  mov rdx, r12
@@ -421,17 +421,17 @@ FN _arena_dup
     pop rbx
     ret
 
-# (ptr, len) _fd_read_heap(fd) — everything up to EOF into a persistent-
+# (ptr, len) _core_fd_read_heap(fd) — everything up to EOF into a persistent-
 # heap buffer (NUL-terminated, grown by doubling); ptr 0 on failure. Free
-# it with _heap_free.
+# it with _core_heap_free.
 #   rbx fd, r12 buffer, r13 length, r14 capacity, r15 new capacity,
 #   [rsp] new buffer
-FN _fd_read_heap
+FN _core_fd_read_heap
     ENTER 16
     mov rbx, rdi
     mov r14d, 0x10000                       # capacity
     mov rdi, r14
-    call _heap_alloc
+    call _core_heap_alloc
     test rax, rax
     jz 9f
     mov r12, rax
@@ -442,16 +442,16 @@ FN _fd_read_heap
     jnz 2f
     lea r15, [r14 + r14]                    # full: double
     mov rdi, r15
-    call _heap_alloc
+    call _core_heap_alloc
     test rax, rax
     jz 8f
     mov qword ptr [rsp], rax
     mov rdi, rax
     mov rsi, r12
     mov rdx, r13
-    call _mem_copy
+    call _core_mem_copy
     mov rdi, r12
-    call _heap_free
+    call _core_heap_free
     mov r12, qword ptr [rsp]
     mov r14, r15
     jmp 1b
@@ -468,14 +468,14 @@ FN _fd_read_heap
     mov rdx, r13
     LEAVE
 8:  mov rdi, r12
-    call _heap_free
+    call _core_heap_free
 9:  xor eax, eax
     xor edx, edx
     LEAVE
 
-# (ptr, len) _file_read_heap(path_cstr) — a whole file into the persistent
+# (ptr, len) _core_file_read_heap(path_cstr) — a whole file into the persistent
 # heap (for data that must outlive arena resets); ptr 0 on failure
-FN _file_read_heap
+FN _core_file_read_heap
     ENTER
     xor esi, esi                            # O_RDONLY
     call _open
@@ -483,7 +483,7 @@ FN _file_read_heap
     test rbx, rbx
     js 9f
     mov rdi, rbx
-    call _fd_read_heap
+    call _core_fd_read_heap
     mov r12, rax
     mov r13, rdx
     mov rdi, rbx
@@ -495,8 +495,8 @@ FN _file_read_heap
     xor edx, edx
     LEAVE
 
-# (ptr, len) _file_read(path_cstr) — whole file into the arena, ptr=0 on failure
-FN _file_read
+# (ptr, len) _core_file_read(path_cstr) — whole file into the arena, ptr=0 on failure
+FN _core_file_read
     ENTER
     xor esi, esi                    # O_RDONLY
     call _open
@@ -515,7 +515,7 @@ FN _file_read
     xor edx, edx                    # SEEK_SET
     call _lseek
     lea rdi, [r12 + 1]
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 7f
     mov r13, rax                    # buffer
@@ -544,8 +544,8 @@ FN _file_read
     xor edx, edx
     LEAVE
 
-# bool _file_exists(path_cstr)
-FN _file_exists
+# bool _core_file_exists(path_cstr)
+FN _core_file_exists
     sub rsp, 8
     xor esi, esi                    # F_OK
     call _access
@@ -556,8 +556,8 @@ FN _file_exists
     mov eax, ecx
     ret
 
-# void _write_all(fd, ptr, len)
-FN _write_all
+# void _core_write_all(fd, ptr, len)
+FN _core_write_all
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -575,57 +575,57 @@ FN _write_all
     jmp 1b
 2:  LEAVE
 
-# void _print(ptr, len) / _print_cstr(cstr) — to stdout
-FN _print
+# void _core_print(ptr, len) / _core_print_cstr(cstr) — to stdout
+FN _core_print
     mov rdx, rsi
     mov rsi, rdi
     mov edi, 1
-    jmp _write_all
+    jmp _core_write_all
 
-FN _print_cstr
+FN _core_print_cstr
     push rbx
     mov rbx, rdi
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, rbx
-    call _print
+    call _core_print
     pop rbx
     ret
 
-# void _eprint_cstr(cstr) — to stderr
-FN _eprint_cstr
+# void _core_eprint_cstr(cstr) — to stderr
+FN _core_eprint_cstr
     push rbx
     mov rbx, rdi
-    call _str_len
+    call _core_str_len
     mov rdx, rax
     mov rsi, rbx
     mov edi, 2
-    call _write_all
+    call _core_write_all
     pop rbx
     ret
 
-# void _print_uint(n)
-FN _print_uint
+# void _core_print_uint(n)
+FN _core_print_uint
     sub rsp, 40
     mov rsi, rsp
-    call _uint_to_str
+    call _core_uint_to_str
     mov rsi, rax
     mov rdi, rsp
-    call _print
+    call _core_print
     add rsp, 40
     ret
 
 # The request-log / stdout line lock: one log line at a time across threads
-# (Foundation/Kernel's request log and _print's multi-part writes; moved here
+# (Foundation/Kernel's request log and _core_print's multi-part writes; moved here
 # from Foundation/Threads in phase R — Support owns its own lock).
 SECTION_DATA
     .p2align 3
-    .globl _log_mutex
-_log_mutex: .quad 0
+    .globl _core_log_mutex
+_core_log_mutex: .quad 0
 
-# void _cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
+# void _core_cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
 # (the view layer's and the translator's diagnostics; from View/Components)
-FN _cm_report
+FN _core_cm_report
     ENTER
     mov rbx, rdi
     mov r12, rsi
@@ -633,23 +633,23 @@ FN _cm_report
     mov edi, 2
     LSTR rsi, "Blade: "
     mov edx, 7
-    call _write_all
+    call _core_write_all
     mov rdi, rbx
-    call _str_len
+    call _core_str_len
     mov rdx, rax
     mov rsi, rbx
     mov edi, 2
-    call _write_all
+    call _core_write_all
     mov edi, 2
     LSTR rsi, " ["
     mov edx, 2
-    call _write_all
+    call _core_write_all
     mov edi, 2
     mov rsi, r12
     mov rdx, r13
-    call _write_all
+    call _core_write_all
     mov edi, 2
     LSTR rsi, "].\n"
     mov edx, 3
-    call _write_all
+    call _core_write_all
     LEAVE

@@ -21,7 +21,7 @@
 .equ V_BLOB,   16     /* a = ptr, b = len: an SQLite BLOB (database layer only; PHP sees a string) */
 // D6: a variable bound by reference (use (&$x)): a = cell, a 24-byte slot.
 // Only ever stored in a scope-stack binding or a closure's CL_CAPS;
-// _var_find / _var_slot return the cell.
+// _lang_var_find / _lang_var_slot return the cell.
 .equ V_REF,    17
 
 .equ SLOT_SIZE, 24    /* [type, a, b] */
