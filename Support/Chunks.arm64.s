@@ -46,7 +46,7 @@
 //  outside the lock (MP_NMADV, MP_RELEASED, MP_NMAP) use ldxr/stxr loops.
 // ============================================================================
 .include "ingot.inc"
-.include "mem.inc"
+.include "core/mem.inc"
 
 // run descriptor node (the node array, NODES_MAX of them)
 .equ ND_ADDR,  0

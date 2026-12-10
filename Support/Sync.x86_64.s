@@ -12,8 +12,6 @@
 //    void _spin_pause()        give the CPU away once (sched_yield);
 //                              preserves every register and the flags —
 //                              for the spinlocks of Chunks/Heap
-//    _tc_exit_hook             quad: hook(ctx) runs on a worker just before
-//                              it exits (0 = none); the SQL engine's
 //
 //  The mutex is Drepper's futex mutex ("Futexes Are Tricky", mutex 2) on the
 //  low 32 bits (0 free, 1 held, 2 held with waiters): lock cmpxchg 0 → 1,
@@ -32,8 +30,6 @@
 
 SECTION_DATA
 .p2align 3
-.globl _tc_exit_hook
-_tc_exit_hook: .quad 0
 
 # ---------------------------------------------------------------------------
 FN _mutex_lock

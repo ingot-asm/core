@@ -20,7 +20,7 @@
 #  release-ordered). Lock order heap → pool.
 # ============================================================================
 .include "ingot.inc"
-.include "mem.inc"
+.include "core/mem.inc"
 
 .equ HEAP_CLASSES, 13               # 16 << 0 .. 16 << 12 (64 KiB)
 .equ HEAP_SMALL,   0x10000

@@ -373,3 +373,18 @@ FN _url_decode
     pop r12
     pop rbx
     ret
+
+# bool _str_cmp_eq(cstr a, cstr b)
+FN _str_cmp_eq
+1:  movzx eax, byte ptr [rdi]
+    movzx ecx, byte ptr [rsi]
+    inc rdi
+    inc rsi
+    cmp eax, ecx
+    jne 2f
+    test eax, eax
+    jnz 1b
+    mov eax, 1
+    ret
+2:  xor eax, eax
+    ret

@@ -349,3 +349,15 @@ FN _url_decode
     ret
 52: mov w10, #-1
     ret
+
+// bool _str_cmp_eq(cstr a, cstr b)
+FN _str_cmp_eq
+1:  ldrb w2, [x0], #1
+    ldrb w3, [x1], #1
+    cmp w2, w3
+    b.ne 2f
+    cbnz w2, 1b
+    mov x0, #1
+    ret
+2:  mov x0, #0
+    ret

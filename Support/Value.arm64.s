@@ -8,6 +8,14 @@
 .include "ingot.inc"
 
 .equ ARRF_HASINT, 4     /* internal: an int key was inserted, ARR_NEXT is live (D6: was 2, now ARRF_COLL) */
+
+// V1: the key index (ARR_INDEX) — an open-addressing hash table over the
+// entries, built once an array reaches ARR_IX_MIN entries (ENGINE.md "Arrays")
+.equ ARR_IX_MIN, 8
+.equ IX_MASK,    0      /* table size - 1 (a power of two, >= 2 x ARR_CAP) */
+.equ IX_COUNT,   8      /* snapshot: ARR_COUNT it covers */
+.equ IX_ENTRIES, 16     /* snapshot: ARR_ENTRIES it covers */
+.equ IX_TAB,     24     /* u64 cells: low 32 = entry position + 1 (0: empty), high 32 = key hash */
 .equ TRASH_SIZE, 0x10000
 
 // JSON writer state (_val_jstate)
@@ -1473,6 +1481,7 @@ FN _arr_new
     stp xzr, x19, [x0, #ARR_COUNT]  // count, cap
     stp xzr, x9, [x0, #ARR_NEXT]    // next, entries
     stp xzr, xzr, [x0, #ARR_FLAGS]  // flags, owner
+    str xzr, [x0, #ARR_INDEX]
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -1540,6 +1549,13 @@ val_arr_lookup:
     mov x21, x3
     ldr x22, [x0, #ARR_ENTRIES]
     ldr x23, [x0, #ARR_COUNT]
+    ldr x24, [x0, #ARR_INDEX]
+    cbz x24, 1f
+    ldp x9, x10, [x24, #IX_COUNT]   // count, entries snapshot
+    cmp x9, x23
+    b.ne 1f
+    cmp x10, x22
+    b.eq 60f                        // the index is current
 1:  cbz x23, 8f
     ldr x9, [x22, #ENT_KEY+SLOT_T]
     cmp x9, x19
@@ -1565,6 +1581,212 @@ val_arr_lookup:
     b 99f
 9:  add x0, x22, #ENT_VAL
 99: LEAVE
+//   indexed: x24 index, x25 hash, x26 cell, x27 mask, x28 entry
+60: mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl val_key_hash
+    mov x25, x0
+    ldr x27, [x24, #IX_MASK]
+    and x26, x25, x27
+61: add x9, x24, #IX_TAB
+    ldr x9, [x9, x26, lsl #3]
+    and x10, x9, #0xffffffff        // entry position + 1
+    cbz x10, 68f                    // an empty cell: no such key
+    cmp x25, x9, lsr #32
+    b.ne 63f
+    sub x10, x10, #1
+    mov x11, #ENT_SIZE
+    madd x28, x10, x11, x22
+    ldr x9, [x28, #ENT_KEY+SLOT_T]
+    cmp x9, x19
+    b.ne 63f
+    ldr x0, [x28, #ENT_KEY+SLOT_A]
+    cmp x19, #V_INT
+    b.ne 62f
+    cmp x0, x20
+    b.ne 63f
+    add x0, x28, #ENT_VAL
+    LEAVE
+62: ldr x9, [x28, #ENT_KEY+SLOT_B]
+    cmp x9, x21
+    b.ne 63f
+    mov x1, x20
+    mov x2, x21
+    bl _mem_eq
+    cbz x0, 63f
+    add x0, x28, #ENT_VAL
+    LEAVE
+63: add x26, x26, #1
+    and x26, x26, x27
+    b 61b
+68: mov x0, #0
+    LEAVE
+
+// u32 val_key_hash(kt, ka, kb) — leaf (x0-x2, x9-x11): an int key by a
+// Fibonacci multiply, a string key by FNV-1a 64, folded to 32 bits
+val_key_hash:
+    cmp x0, #V_INT
+    b.ne 1f
+    movz x9, #0x7C15
+    movk x9, #0x7F4A, lsl #16
+    movk x9, #0x79B9, lsl #32
+    movk x9, #0x9E37, lsl #48
+    mul x0, x1, x9
+    lsr x0, x0, #32
+    ret
+1:  movz x0, #0x2325
+    movk x0, #0x8422, lsl #16
+    movk x0, #0x9CE4, lsl #32
+    movk x0, #0xCBF2, lsl #48
+    movz x10, #0x01B3
+    movk x10, #0x100, lsl #32
+    cbz x2, 3f
+2:  ldrb w11, [x1], #1
+    eor x0, x0, x11
+    mul x0, x0, x10
+    subs x2, x2, #1
+    b.ne 2b
+3:  eor x0, x0, x0, lsr #32
+    mov w0, w0
+    ret
+
+// void val_ix_put(IX*, ENTRY*, pos) — leaf (+ x12-x15): file one entry
+val_ix_put:
+    mov x12, x0
+    mov x13, x2
+    mov x15, x30
+    ldr x0, [x1, #ENT_KEY+SLOT_T]
+    ldr x2, [x1, #ENT_KEY+SLOT_B]
+    ldr x1, [x1, #ENT_KEY+SLOT_A]
+    bl val_key_hash
+    mov x30, x15
+    ldr x9, [x12, #IX_MASK]
+    and x10, x0, x9
+    add x11, x12, #IX_TAB
+1:  ldr x14, [x11, x10, lsl #3]
+    tst x14, #0xffffffff
+    b.eq 2f
+    add x10, x10, #1                // linear probing
+    and x10, x10, x9
+    b 1b
+2:  add x14, x13, #1
+    orr x14, x14, x0, lsl #32
+    str x14, [x11, x10, lsl #3]
+    ret
+
+// void val_ix_build(ARR*) — (re)index every entry, the table sized for
+// ARR_CAP; on out-of-memory the array simply stays unindexed
+//   x19 arr, x20 index, x21 table size, x22 position, x23 entry
+val_ix_build:
+    ENTER
+    mov x19, x0
+    ldr x9, [x19, #ARR_CAP]
+    lsl x9, x9, #1
+    mov x21, #16
+1:  cmp x21, x9
+    b.hs 2f
+    lsl x21, x21, #1
+    b 1b
+2:  lsl x0, x21, #3
+    add x0, x0, #IX_TAB
+    bl val_alloc
+    TLA x9, T_val_trash
+    cmp x0, x9
+    b.eq 8f
+    mov x20, x0
+    sub x9, x21, #1
+    str x9, [x20, #IX_MASK]
+    ldr x23, [x19, #ARR_ENTRIES]
+    str x23, [x20, #IX_ENTRIES]
+    add x9, x20, #IX_TAB
+    mov x10, x21
+3:  str xzr, [x9], #8
+    subs x10, x10, #1
+    b.ne 3b
+    mov x22, #0
+4:  ldr x9, [x19, #ARR_COUNT]
+    cmp x22, x9
+    b.hs 5f
+    mov x0, x20
+    mov x1, x23
+    mov x2, x22
+    bl val_ix_put
+    add x23, x23, #ENT_SIZE
+    add x22, x22, #1
+    b 4b
+5:  str x22, [x20, #IX_COUNT]
+    str x20, [x19, #ARR_INDEX]
+    LEAVE
+8:  str xzr, [x19, #ARR_INDEX]
+    LEAVE
+
+// void val_ix_add(ARR*) — after an append: file the new last entry, or
+// (re)build the index when it is missing, stale or too full; nothing below
+// ARR_IX_MIN entries. Only writers get here: a shared array is never indexed
+// lazily by a reader.
+val_ix_add:
+    ldr x9, [x0, #ARR_COUNT]
+    cmp x9, #ARR_IX_MIN
+    b.lo 9f
+    ldr x10, [x0, #ARR_INDEX]
+    cbz x10, val_ix_build
+    ldr x11, [x0, #ARR_ENTRIES]
+    ldp x12, x13, [x10, #IX_COUNT]  // count, entries snapshot
+    cmp x13, x11
+    b.ne val_ix_build
+    sub x13, x9, #1
+    cmp x12, x13
+    b.ne val_ix_build
+    ldr x12, [x10, #IX_MASK]
+    add x12, x12, #1
+    cmp x12, x9, lsl #1
+    b.lo val_ix_build               // load factor stays <= 1/2
+    str x9, [x10, #IX_COUNT]
+    mov x12, #ENT_SIZE
+    madd x1, x13, x12, x11
+    mov x0, x10
+    mov x2, x13
+    b val_ix_put
+9:  ret
+
+// void val_ix_clone(src ARR*, dst ARR*) — dst is a fresh copy of src's
+// entries: copy src's index when it is current, else build one
+//   x19 src, x20 dst, x21 src index, x22 bytes, x23 new index
+val_ix_clone:
+    ENTER
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20, #ARR_COUNT]
+    cmp x9, #ARR_IX_MIN
+    b.lo 9f
+    ldr x21, [x19, #ARR_INDEX]
+    cbz x21, 8f
+    ldp x10, x11, [x21, #IX_COUNT]
+    cmp x10, x9
+    b.ne 8f
+    ldr x12, [x19, #ARR_ENTRIES]
+    cmp x11, x12
+    b.ne 8f
+    ldr x22, [x21, #IX_MASK]
+    lsl x22, x22, #3
+    add x22, x22, #(8 + IX_TAB)
+    mov x0, x22
+    bl val_alloc
+    TLA x9, T_val_trash
+    cmp x0, x9
+    b.eq 9f
+    mov x23, x0
+    mov x1, x21
+    mov x2, x22
+    bl _mem_copy
+    ldr x9, [x20, #ARR_ENTRIES]
+    str x9, [x23, #IX_ENTRIES]
+    str x23, [x20, #ARR_INDEX]
+    b 9f
+8:  mov x0, x20
+    bl val_ix_build
+9:  LEAVE
 
 // slot* val_arr_append(ARR*, kt,ka,kb) — new entry (value null), no lookup
 val_arr_append:
@@ -1614,7 +1836,9 @@ val_arr_append:
     adds x11, x21, #1
     b.vs 3f
     str x11, [x19, #ARR_NEXT]
-3:  add x0, x23, #ENT_VAL
+3:  mov x0, x19
+    bl val_ix_add
+    add x0, x23, #ENT_VAL
     LEAVE
 
 // slot*|0 _arr_find(ARR*, kt,ka,kb)
@@ -1691,7 +1915,10 @@ FN _arr_clone
 3:  add x22, x22, #ENT_SIZE
     sub x21, x21, #1
     b 1b
-2:  mov x0, x20
+2:  mov x0, x19
+    mov x1, x20
+    bl val_ix_clone
+    mov x0, x20
     LEAVE
 
 // ARR* _arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.

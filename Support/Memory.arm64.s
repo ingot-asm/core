@@ -3,7 +3,7 @@
 //  A per-request bump arena (reset after each request), file loading, stdout.
 // ============================================================================
 .include "ingot.inc"
-.include "mem.inc"
+.include "core/mem.inc"
 
 //  The request arena: bump allocation over a chain of chunk-pool blocks.
 //
@@ -554,6 +554,21 @@ FN _print_cstr
     ldp x29, x30, [sp], #32
     ret
 
+// void _eprint_cstr(cstr) — to stderr
+FN _eprint_cstr
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl _str_len
+    mov x2, x0
+    mov x1, x19
+    mov x0, #2
+    bl _write_all
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // void _print_uint(n)
 FN _print_uint
     stp x29, x30, [sp, #-48]!
@@ -565,3 +580,42 @@ FN _print_uint
     bl _print
     ldp x29, x30, [sp], #48
     ret
+
+// The request-log / stdout line lock: one log line at a time across threads
+// (Foundation/Kernel's request log and _print's multi-part writes; moved here
+// from Foundation/Threads in phase R — Support owns its own lock).
+SECTION_DATA
+    .p2align 3
+    .globl _log_mutex
+_log_mutex: .quad 0
+
+// void _cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
+// (the view layer's and the translator's diagnostics; from View/Components)
+FN _cm_report
+    ENTER
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, #2
+    LSTR x1, "Blade: "
+    mov x2, #7
+    bl _write_all
+    mov x0, x19
+    bl _str_len
+    mov x2, x0
+    mov x1, x19
+    mov x0, #2
+    bl _write_all
+    mov x0, #2
+    LSTR x1, " ["
+    mov x2, #2
+    bl _write_all
+    mov x0, #2
+    mov x1, x20
+    mov x2, x21
+    bl _write_all
+    mov x0, #2
+    LSTR x1, "].\n"
+    mov x2, #3
+    bl _write_all
+    LEAVE

@@ -15,6 +15,14 @@
 .equ ARRF_HASINT, 4     /* internal: an int key was inserted, ARR_NEXT is live (D6: was 2, now ARRF_COLL) */
 .equ TRASH_SIZE, 0x10000
 
+# V1: the key index (ARR_INDEX) — an open-addressing hash table over the
+# entries, built once an array reaches ARR_IX_MIN entries (ENGINE.md "Arrays")
+.equ ARR_IX_MIN, 8
+.equ IX_MASK,    0      /* table size - 1 (a power of two, >= 2 x ARR_CAP) */
+.equ IX_COUNT,   8      /* snapshot: ARR_COUNT it covers */
+.equ IX_ENTRIES, 16     /* snapshot: ARR_ENTRIES it covers */
+.equ IX_TAB,     24     /* u64 cells: low 32 = entry position + 1 (0: empty), high 32 = key hash */
+
 # JSON writer state (_val_jstate)
 .equ JS_BUF, 0
 .equ JS_LEN, 8
@@ -1610,6 +1618,7 @@ FN _arr_new
     mov qword ptr [rax + ARR_ENTRIES], rcx
     mov qword ptr [rax + ARR_FLAGS], 0
     mov qword ptr [rax + ARR_OWNER], 0
+    mov qword ptr [rax + ARR_INDEX], 0
     pop rbx
     ret
 
@@ -1670,12 +1679,19 @@ FN _arr_norm_key
 # slot*|0 val_arr_lookup(ARR*, kt,ka,kb) — key already normalised
 #   rbx kt, r12 ka, r13 kb, r14 entry cursor, r15 remaining
 val_arr_lookup:
-    ENTER
+    ENTER 32
     mov rbx, rsi
     mov r12, rdx
     mov r13, rcx
     mov r14, qword ptr [rdi + ARR_ENTRIES]
     mov r15, qword ptr [rdi + ARR_COUNT]
+    mov rax, qword ptr [rdi + ARR_INDEX]
+    test rax, rax
+    jz 1f
+    cmp r15, qword ptr [rax + IX_COUNT]
+    jne 1f
+    cmp r14, qword ptr [rax + IX_ENTRIES]
+    je 60f                              # the index is current
 1:  test r15, r15
     jz 8f
     cmp qword ptr [r14 + ENT_KEY + SLOT_T], rbx
@@ -1701,6 +1717,211 @@ val_arr_lookup:
     jmp 99f
 9:  lea rax, [r14 + ENT_VAL]
 99: LEAVE
+#   indexed: r15 index, [rsp] hash, [rsp + 8] cell, [rsp + 16] entry
+60: mov r15, rax
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call val_key_hash
+    mov qword ptr [rsp], rax
+    and rax, qword ptr [r15 + IX_MASK]
+    mov qword ptr [rsp + 8], rax
+61: mov rcx, qword ptr [rsp + 8]
+    mov rax, qword ptr [r15 + IX_TAB + rcx * 8]
+    mov edx, eax                        # entry position + 1
+    test edx, edx
+    jz 68f                              # an empty cell: no such key
+    shr rax, 32
+    cmp rax, qword ptr [rsp]
+    jne 63f
+    dec edx
+    imul rdx, rdx, ENT_SIZE
+    add rdx, r14
+    cmp qword ptr [rdx + ENT_KEY + SLOT_T], rbx
+    jne 63f
+    mov rax, qword ptr [rdx + ENT_KEY + SLOT_A]
+    cmp rbx, V_INT
+    jne 62f
+    cmp rax, r12
+    jne 63f
+    lea rax, [rdx + ENT_VAL]
+    LEAVE
+62: cmp qword ptr [rdx + ENT_KEY + SLOT_B], r13
+    jne 63f
+    mov qword ptr [rsp + 16], rdx
+    mov rdi, rax
+    mov rsi, r12
+    mov rdx, r13
+    call _mem_eq
+    test rax, rax
+    jz 63f
+    mov rax, qword ptr [rsp + 16]
+    add rax, ENT_VAL
+    LEAVE
+63: mov rax, qword ptr [rsp + 8]
+    inc rax
+    and rax, qword ptr [r15 + IX_MASK]
+    mov qword ptr [rsp + 8], rax
+    jmp 61b
+68: xor eax, eax
+    LEAVE
+
+# u32 val_key_hash(kt, ka, kb) — leaf (rax, rcx, rdx, rsi, r8): an int key
+# by a Fibonacci multiply, a string key by FNV-1a 64, folded to 32 bits
+val_key_hash:
+    cmp rdi, V_INT
+    jne 1f
+    movabs rax, 0x9E3779B97F4A7C15
+    imul rax, rsi
+    shr rax, 32
+    ret
+1:  movabs rax, 0xCBF29CE484222325
+    movabs r8, 0x100000001B3
+    test rdx, rdx
+    jz 3f
+2:  movzx ecx, byte ptr [rsi]
+    xor rax, rcx
+    imul rax, r8
+    inc rsi
+    dec rdx
+    jnz 2b
+3:  mov rcx, rax
+    shr rcx, 32
+    xor eax, ecx                        # (zero-extends rax)
+    ret
+
+# void val_ix_put(IX*, ENTRY*, pos) — leaf (+ r9, r10, r11): file one entry
+val_ix_put:
+    mov r9, rdi
+    mov r10, rdx
+    mov rdi, qword ptr [rsi + ENT_KEY + SLOT_T]
+    mov rdx, qword ptr [rsi + ENT_KEY + SLOT_B]
+    mov rsi, qword ptr [rsi + ENT_KEY + SLOT_A]
+    call val_key_hash
+    mov r11, qword ptr [r9 + IX_MASK]
+    mov rcx, rax
+    and rcx, r11
+1:  cmp dword ptr [r9 + IX_TAB + rcx * 8], 0
+    je 2f
+    inc rcx                             # linear probing
+    and rcx, r11
+    jmp 1b
+2:  shl rax, 32
+    lea rdx, [r10 + 1]
+    or rax, rdx
+    mov qword ptr [r9 + IX_TAB + rcx * 8], rax
+    ret
+
+# void val_ix_build(ARR*) — (re)index every entry, the table sized for
+# ARR_CAP; on out-of-memory the array simply stays unindexed
+#   rbx arr, r12 index, r13 table size, r14 position, r15 entry
+val_ix_build:
+    ENTER
+    mov rbx, rdi
+    mov rax, qword ptr [rbx + ARR_CAP]
+    add rax, rax
+    mov r13d, 16
+1:  cmp r13, rax
+    jae 2f
+    add r13, r13
+    jmp 1b
+2:  lea rdi, [r13 * 8 + IX_TAB]
+    call val_alloc
+    TLA rcx, T_val_trash
+    cmp rax, rcx
+    je 8f
+    mov r12, rax
+    lea rdi, [r12 + IX_TAB]
+    mov rcx, r13
+    xor eax, eax
+    rep stosq
+    lea rax, [r13 - 1]
+    mov qword ptr [r12 + IX_MASK], rax
+    mov r15, qword ptr [rbx + ARR_ENTRIES]
+    mov qword ptr [r12 + IX_ENTRIES], r15
+    xor r14d, r14d
+3:  cmp r14, qword ptr [rbx + ARR_COUNT]
+    jae 4f
+    mov rdi, r12
+    mov rsi, r15
+    mov rdx, r14
+    call val_ix_put
+    add r15, ENT_SIZE
+    inc r14
+    jmp 3b
+4:  mov qword ptr [r12 + IX_COUNT], r14
+    mov qword ptr [rbx + ARR_INDEX], r12
+    LEAVE
+8:  mov qword ptr [rbx + ARR_INDEX], 0
+    LEAVE
+
+# void val_ix_add(ARR*) — after an append: file the new last entry, or
+# (re)build the index when it is missing, stale or too full; nothing below
+# ARR_IX_MIN entries. Only writers get here: a shared array is never indexed
+# lazily by a reader.
+val_ix_add:
+    mov rax, qword ptr [rdi + ARR_COUNT]
+    cmp rax, ARR_IX_MIN
+    jb 9f
+    mov rcx, qword ptr [rdi + ARR_INDEX]
+    test rcx, rcx
+    jz val_ix_build
+    mov rdx, qword ptr [rdi + ARR_ENTRIES]
+    cmp rdx, qword ptr [rcx + IX_ENTRIES]
+    jne val_ix_build
+    lea r8, [rax - 1]
+    cmp r8, qword ptr [rcx + IX_COUNT]
+    jne val_ix_build
+    lea r9, [rax + rax]
+    mov r10, qword ptr [rcx + IX_MASK]
+    inc r10
+    cmp r9, r10
+    ja val_ix_build                     # load factor stays <= 1/2
+    mov qword ptr [rcx + IX_COUNT], rax
+    imul rsi, r8, ENT_SIZE
+    add rsi, rdx
+    mov rdi, rcx
+    mov rdx, r8
+    jmp val_ix_put
+9:  ret
+
+# void val_ix_clone(src ARR*, dst ARR*) — dst is a fresh copy of src's
+# entries: copy src's index when it is current, else build one
+#   rbx src, r12 dst, r13 src index, r14 bytes, r15 new index
+val_ix_clone:
+    ENTER
+    mov rbx, rdi
+    mov r12, rsi
+    mov rax, qword ptr [r12 + ARR_COUNT]
+    cmp rax, ARR_IX_MIN
+    jb 9f
+    mov r13, qword ptr [rbx + ARR_INDEX]
+    test r13, r13
+    jz 8f
+    cmp rax, qword ptr [r13 + IX_COUNT]
+    jne 8f
+    mov rcx, qword ptr [rbx + ARR_ENTRIES]
+    cmp rcx, qword ptr [r13 + IX_ENTRIES]
+    jne 8f
+    mov r14, qword ptr [r13 + IX_MASK]
+    lea r14, [r14 * 8 + 8 + IX_TAB]
+    mov rdi, r14
+    call val_alloc
+    TLA rcx, T_val_trash
+    cmp rax, rcx
+    je 9f
+    mov r15, rax
+    mov rdi, rax
+    mov rsi, r13
+    mov rdx, r14
+    call _mem_copy
+    mov rax, qword ptr [r12 + ARR_ENTRIES]
+    mov qword ptr [r15 + IX_ENTRIES], rax
+    mov qword ptr [r12 + ARR_INDEX], r15
+    jmp 9f
+8:  mov rdi, r12
+    call val_ix_build
+9:  LEAVE
 
 # slot* val_arr_append(ARR*, kt,ka,kb) — new entry (value null), no lookup
 #   rbx arr, r12 kt, r13 ka, r14 kb, r15 new cap / entry, [rsp] new buffer
@@ -1754,7 +1975,9 @@ val_arr_append:
     add rcx, 1
     jo 3f
     mov qword ptr [rbx + ARR_NEXT], rcx
-3:  lea rax, [r15 + ENT_VAL]
+3:  mov rdi, rbx
+    call val_ix_add
+    lea rax, [r15 + ENT_VAL]
     LEAVE
 
 # slot*|0 _arr_find(ARR*, kt,ka,kb)
@@ -1827,7 +2050,10 @@ FN _arr_clone
 3:  add r14, ENT_SIZE
     dec r13
     jmp 1b
-2:  mov rax, r12
+2:  mov rdi, rbx
+    mov rsi, r12
+    call val_ix_clone
+    mov rax, r12
     LEAVE
 
 # ARR* _arr_cow(slot*) — make the array in a V_ARRAY slot writable through it.

@@ -30,7 +30,7 @@
 #  (mov reg, fs:[0]; lea) and touches neither the flags nor another register.
 # ============================================================================
 .include "ingot.inc"
-.include "mem.inc"
+.include "core/mem.inc"
 
 .macro ARENA_CTX reg
     TLA \reg, TC_ARENA
@@ -592,6 +592,18 @@ FN _print_cstr
     pop rbx
     ret
 
+# void _eprint_cstr(cstr) — to stderr
+FN _eprint_cstr
+    push rbx
+    mov rbx, rdi
+    call _str_len
+    mov rdx, rax
+    mov rsi, rbx
+    mov edi, 2
+    call _write_all
+    pop rbx
+    ret
+
 # void _print_uint(n)
 FN _print_uint
     sub rsp, 40
@@ -602,3 +614,42 @@ FN _print_uint
     call _print
     add rsp, 40
     ret
+
+# The request-log / stdout line lock: one log line at a time across threads
+# (Foundation/Kernel's request log and _print's multi-part writes; moved here
+# from Foundation/Threads in phase R — Support owns its own lock).
+SECTION_DATA
+    .p2align 3
+    .globl _log_mutex
+_log_mutex: .quad 0
+
+# void _cm_report(msg_cstr, name_ptr, name_len) — "Blade: <msg> [name]." on stderr
+# (the view layer's and the translator's diagnostics; from View/Components)
+FN _cm_report
+    ENTER
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov edi, 2
+    LSTR rsi, "Blade: "
+    mov edx, 7
+    call _write_all
+    mov rdi, rbx
+    call _str_len
+    mov rdx, rax
+    mov rsi, rbx
+    mov edi, 2
+    call _write_all
+    mov edi, 2
+    LSTR rsi, " ["
+    mov edx, 2
+    call _write_all
+    mov edi, 2
+    mov rsi, r12
+    mov rdx, r13
+    call _write_all
+    mov edi, 2
+    LSTR rsi, "].\n"
+    mov edx, 3
+    call _write_all
+    LEAVE
